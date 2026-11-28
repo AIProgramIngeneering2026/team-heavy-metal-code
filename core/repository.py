@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Protocol
@@ -62,4 +63,16 @@ class JobRepository(Protocol):
 
     def list_by_state(self, state: JobState) -> list[StoredJob]:
         """Return detached Jobs ordered by creation time, then ID."""
+        ...
+
+    def claim_created(self, job_id: str) -> AbstractContextManager[StoredJob | None]:
+        """Try to claim a created Job exclusively among cooperating workers.
+
+        Yield detached data, or None if absent, not created or already
+        claimed. The claim does not change the stored state. Hold it while
+        obtaining the SHA and saving created -> running/failed; release it
+        before executing Tools. Leaving the context releases the claim even
+        on exceptions. A process crash must also release persistent claims.
+        Workers must claim before processing; save still checks stale state.
+        """
         ...

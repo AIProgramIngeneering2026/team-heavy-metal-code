@@ -1,5 +1,7 @@
 """In-memory Job repository for isolated tests."""
 
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from threading import Lock
 
@@ -16,6 +18,7 @@ class InMemoryJobRepository:
     def __init__(self) -> None:
         self._jobs: dict[str, tuple[JobSnapshot, tuple[datetime, ...]]] = {}
         self._keys: dict[str, str] = {}
+        self._claimed: set[str] = set()
         self._lock = Lock()
 
     def get(self, job_id: str) -> StoredJob | None:
@@ -72,3 +75,24 @@ class InMemoryJobRepository:
                 if snapshot.state is state
             ]
             return sorted(records, key=lambda record: (record.created_at, record.job.id))
+
+    @contextmanager
+    def claim_created(self, job_id: str) -> Iterator[StoredJob | None]:
+        with self._lock:
+            entry = self._jobs.get(job_id)
+            if (
+                entry is None
+                or entry[0].state is not JobState.CREATED
+                or job_id in self._claimed
+            ):
+                record = None
+            else:
+                record = _record(*entry)
+                self._claimed.add(job_id)
+
+        try:
+            yield record
+        finally:
+            if record is not None:
+                with self._lock:
+                    self._claimed.remove(job_id)

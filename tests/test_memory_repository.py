@@ -172,3 +172,129 @@ def test_get_returns_independent_job_and_non_created_insert_rejected():
     read.idempotency_key = "changed"
     assert repo.get(created.id).job.operation == "check_repository"
     assert repo.get(created.id).job.idempotency_key == "key-1"
+
+
+def test_claim_created_is_exclusive_and_released():
+    repo = InMemoryJobRepository()
+    job_id = repo.create_if_absent(make_job()).record.job.id
+
+    with repo.claim_created(job_id) as claimed:
+        assert claimed is not None
+        assert claimed.job.id == job_id
+        assert claimed.job.state is JobState.CREATED
+
+        with repo.claim_created(job_id) as duplicate:
+            assert duplicate is None
+
+        with repo.claim_created(job_id) as duplicate:
+            assert duplicate is None
+
+        assert repo.get(job_id).job.state is JobState.CREATED
+
+    with repo.claim_created(job_id) as claimed:
+        assert claimed is not None
+
+
+def test_claim_missing_job():
+    repo = InMemoryJobRepository()
+
+    with repo.claim_created("missing") as claimed:
+        assert claimed is None
+
+
+@pytest.mark.parametrize(
+    "state",
+    [JobState.RUNNING, JobState.DONE, JobState.FAILED],
+)
+def test_claim_rejects_non_created_job(state):
+    repo = InMemoryJobRepository()
+    job = repo.create_if_absent(make_job()).record.job
+
+    job.start("a" * 40)
+    repo.save(job, expected_state=JobState.CREATED)
+
+    if state is JobState.DONE:
+        job.finish({"compliant": True})
+        repo.save(job, expected_state=JobState.RUNNING)
+    elif state is JobState.FAILED:
+        job.recover_after_restart()
+        repo.save(job, expected_state=JobState.RUNNING)
+
+    assert repo.get(job.id).job.state is state
+
+    with repo.claim_created(job.id) as claimed:
+        assert claimed is None
+
+
+def test_claim_is_released_on_exception():
+    repo = InMemoryJobRepository()
+    job_id = repo.create_if_absent(make_job()).record.job.id
+
+    with pytest.raises(RuntimeError, match="worker error"):
+        with repo.claim_created(job_id) as claimed:
+            assert claimed is not None
+            raise RuntimeError("worker error")
+
+    assert repo.get(job_id).job.state is JobState.CREATED
+
+    with repo.claim_created(job_id) as claimed:
+        assert claimed is not None
+
+
+def test_different_jobs_can_be_claimed_independently():
+    repo = InMemoryJobRepository()
+    first = repo.create_if_absent(make_job(key="first")).record.job
+    second = repo.create_if_absent(make_job(key="second")).record.job
+
+    with repo.claim_created(first.id) as claimed_first:
+        assert claimed_first is not None
+
+        with repo.claim_created(second.id) as claimed_second:
+            assert claimed_second is not None
+            assert claimed_second.job.id == second.id
+
+
+def test_transition_can_be_saved_inside_claim():
+    repo = InMemoryJobRepository()
+    job_id = repo.create_if_absent(make_job()).record.job.id
+
+    with repo.claim_created(job_id) as claimed:
+        assert claimed is not None
+
+        job = claimed.job
+        job.start("a" * 40)
+
+        assert repo.get(job_id).job.state is JobState.CREATED
+
+        saved = repo.save(job, expected_state=JobState.CREATED)
+        assert saved.job.state is JobState.RUNNING
+        assert saved.job.commit_sha == "a" * 40
+
+    stored = repo.get(job_id)
+    assert stored.job.state is JobState.RUNNING
+    assert stored.job.commit_sha == "a" * 40
+    assert len(stored.job.history) == 2
+    assert len(stored.history_timestamps) == 2
+
+    with repo.claim_created(job_id) as claimed:
+        assert claimed is None
+
+
+def test_concurrent_claim_has_single_winner():
+    repo = InMemoryJobRepository()
+    job_id = repo.create_if_absent(make_job()).record.job.id
+    barrier = Barrier(8)
+
+    def claim(_):
+        with repo.claim_created(job_id) as claimed:
+            barrier.wait(timeout=5)
+            return claimed is not None
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        results = list(pool.map(claim, range(8)))
+
+    assert sum(results) == 1
+    assert repo.get(job_id).job.state is JobState.CREATED
+
+    with repo.claim_created(job_id) as claimed:
+        assert claimed is not None
