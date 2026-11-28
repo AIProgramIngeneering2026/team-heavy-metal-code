@@ -21,9 +21,9 @@ class PostgresJobRepository:
         self._engine = engine
 
     def _read_records(
-            self,
-            conn: Connection,
-            condition: ColumnElement[bool],
+        self,
+        conn: Connection,
+        condition: ColumnElement[bool],
     ) -> list[StoredJob]:
         statement = (
             sa.select(
@@ -200,14 +200,14 @@ class PostgresJobRepository:
                 raise RepositoryConflictError("Stored Job state has changed")
 
             if (
-                    snapshot.history[:-1] != old.history
-                    or snapshot.operation != old.operation
-                    or snapshot.params != old.params
-                    or snapshot.idempotency_key != old.idempotency_key
-                    or (
+                snapshot.history[:-1] != old.history
+                or snapshot.operation != old.operation
+                or snapshot.params != old.params
+                or snapshot.idempotency_key != old.idempotency_key
+                or (
                     old.commit_sha is not None
                     and snapshot.commit_sha != old.commit_sha
-            )
+                )
             ):
                 raise RepositoryConflictError("Stored Job data cannot be rewritten")
 

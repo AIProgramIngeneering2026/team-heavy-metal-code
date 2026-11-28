@@ -847,22 +847,63 @@ def test_concurrent_claim_only_one_worker_wins(
     with repository.claim_created(job.id) as claimed:
         assert claimed is not None
 
+
 def test_job_persists_after_repository_restart(
     repository, migrated_db
 ):
     _, engine = migrated_db
 
-    job = make_job()
+    repository_url = "https://github.com/example/coursework"
+    commit_sha = "a" * 40
+
+    job = Job(
+        operation="check_repository",
+        params={
+            "repository_url": repository_url,
+            "profile": "basic",
+        },
+        idempotency_key="key-1",
+    )
+
     repository.create_if_absent(job)
 
-    job.start("a" * 40)
+    job.start(commit_sha)
     repository.save(
         job, expected_state=JobState.CREATED
     )
 
     report = {
+        "repository_url": repository_url,
+        "profile": "basic",
+        "commit_sha": commit_sha,
         "compliant": False,
-        "violations": ["README missing"],
+        "results": [
+            {
+                "check_name": "file:README.md",
+                "status": True,
+                "details": "Файл README.md найден.",
+            },
+            {
+                "check_name": "file:CONTRIBUTING.md",
+                "status": False,
+                "details": "Файл CONTRIBUTING.md отсутствует.",
+            },
+            {
+                "check_name": "section:README.md:Описание проекта",
+                "status": True,
+                "details": "Раздел найден.",
+            },
+            {
+                "check_name": "section:README.md:Запуск",
+                "status": False,
+                "details": "Раздел отсутствует.",
+            },
+            {
+                "check_name": "section:README.md:Тестирование",
+                "status": True,
+                "details": "Раздел найден.",
+            },
+        ],
     }
 
     job.finish(report)
@@ -881,25 +922,42 @@ def test_job_persists_after_repository_restart(
 
         assert stored is not None
         assert stored.job.id == job.id
+        assert stored.job.operation == job.operation
         assert stored.job.state is JobState.DONE
-        assert stored.job.commit_sha == "a" * 40
+        assert stored.job.commit_sha == commit_sha
         assert stored.job.report == report
+        assert stored.job.error is None
         assert stored.job.params == job.params
+        assert stored.job.idempotency_key == job.idempotency_key
+
+        assert len(stored.job.report["results"]) == 5
+        assert stored.job.report["compliant"] is False
+
         assert stored.job.history == saved.job.history
         assert stored.history_timestamps == saved.history_timestamps
         assert stored.created_at == saved.created_at
         assert stored.updated_at == saved.updated_at
 
         repeated = restarted.create_if_absent(
-            make_job()
+            Job(
+                operation=job.operation,
+                params=job.params,
+                idempotency_key=job.idempotency_key,
+            )
         )
 
         assert repeated.created is False
         assert repeated.record.job.id == job.id
+        assert repeated.record.job.state is JobState.DONE
         assert repeated.record.job.report == report
+        assert repeated.record.history_timestamps == saved.history_timestamps
+
+        assert len(restarted.list_by_state(JobState.DONE)) == 1
+        assert restarted.list_by_state(JobState.CREATED) == []
 
     finally:
         new_engine.dispose()
+
 
 
 def test_recover_interrupted_jobs_after_restart(
@@ -1068,3 +1126,188 @@ with repository.claim_created(sys.argv[1]) as claimed:
             "Claim was not released after worker crash"
         )
         time.sleep(0.05)
+
+
+def test_failed_job_persists_after_repository_restart(
+    repository, migrated_db
+):
+    _, engine = migrated_db
+
+    job = Job(
+        operation="check_repository",
+        params={
+            "repository_url": "https://github.com/example/coursework",
+            "profile": "basic",
+        },
+        idempotency_key="failed-key",
+    )
+
+    repository.create_if_absent(job)
+
+    error = {
+        "code": "github_unavailable",
+        "message": "GitHub API is unavailable.",
+    }
+
+    job.fail(error)
+
+    saved = repository.save(
+        job, expected_state=JobState.CREATED
+    )
+
+    engine.dispose()
+
+    new_engine = sa.create_engine(engine.url)
+
+    try:
+        restarted = PostgresJobRepository(new_engine)
+        stored = restarted.get(job.id)
+
+        assert stored is not None
+        assert stored.job.id == job.id
+        assert stored.job.operation == job.operation
+        assert stored.job.state is JobState.FAILED
+        assert stored.job.error == error
+        assert stored.job.report is None
+        assert stored.job.commit_sha is None
+        assert stored.job.params == job.params
+        assert stored.job.idempotency_key == job.idempotency_key
+
+        assert stored.job.history == (
+            (None, JobState.CREATED),
+            (JobState.CREATED, JobState.FAILED),
+        )
+
+        assert stored.history_timestamps == saved.history_timestamps
+        assert stored.created_at == saved.created_at
+        assert stored.updated_at == saved.updated_at
+
+        repeated = restarted.create_if_absent(
+            Job(
+                operation=job.operation,
+                params=job.params,
+                idempotency_key=job.idempotency_key,
+            )
+        )
+
+        assert repeated.created is False
+        assert repeated.record.job.id == job.id
+        assert repeated.record.job.state is JobState.FAILED
+        assert repeated.record.job.error == error
+
+        replacement = Job(
+            operation=job.operation,
+            params=job.params,
+            idempotency_key=job.idempotency_key,
+            job_id=job.id,
+        )
+
+        replacement.fail({
+            "code": "repository_not_found",
+            "message": "Repository was not found.",
+        })
+
+        with pytest.raises(RepositoryConflictError):
+            restarted.save(
+                replacement,
+                expected_state=JobState.FAILED,
+            )
+
+        final = restarted.get(job.id)
+
+        assert final.job.state is JobState.FAILED
+        assert final.job.error == error
+        assert final.history_timestamps == saved.history_timestamps
+
+        assert len(restarted.list_by_state(JobState.FAILED)) == 1
+        assert restarted.list_by_state(JobState.CREATED) == []
+
+        with restarted.claim_created(job.id) as claimed:
+            assert claimed is None
+
+    finally:
+        new_engine.dispose()
+
+
+@pytest.mark.parametrize(
+    "initial_state",
+    [JobState.CREATED, JobState.RUNNING],
+)
+def test_save_rolls_back_when_failed_history_insert_fails(
+    repository, migrated_db, initial_state
+):
+    _, engine = migrated_db
+    job = make_job()
+
+    before = repository.create_if_absent(job).record
+
+    if initial_state is JobState.RUNNING:
+        job.start("a" * 40)
+        before = repository.save(
+            job, expected_state=JobState.CREATED
+        )
+
+    with engine.begin() as conn:
+        conn.execute(sa.text(
+            "ALTER TABLE job_history "
+            "ADD CONSTRAINT test_reject_failed "
+            "CHECK (to_state <> 'failed')"
+        ))
+
+    error = {
+        "code": "github_unavailable",
+        "message": "GitHub API is unavailable.",
+    }
+
+    job.fail(error)
+
+    with pytest.raises(sa.exc.IntegrityError):
+        repository.save(
+            job, expected_state=initial_state
+        )
+
+    stored = repository.get(job.id)
+
+    assert stored is not None
+    assert stored.job.state is initial_state
+    assert stored.job.commit_sha == before.job.commit_sha
+    assert stored.job.report is None
+    assert stored.job.error is None
+    assert stored.job.params == before.job.params
+    assert stored.job.idempotency_key == before.job.idempotency_key
+    assert stored.job.history == before.job.history
+    assert stored.history_timestamps == before.history_timestamps
+    assert stored.created_at == before.created_at
+    assert stored.updated_at == before.updated_at
+
+    with engine.begin() as conn:
+        conn.execute(sa.text(
+            "ALTER TABLE job_history "
+            "DROP CONSTRAINT test_reject_failed"
+        ))
+
+    saved = repository.save(
+        job, expected_state=initial_state
+    )
+
+    assert saved.job.state is JobState.FAILED
+    assert saved.job.error == error
+    assert saved.job.report is None
+    assert saved.job.commit_sha == before.job.commit_sha
+
+    assert saved.job.history == (
+        *before.job.history,
+        (initial_state, JobState.FAILED),
+    )
+
+    assert len(saved.history_timestamps) == (
+        len(before.history_timestamps) + 1
+    )
+    assert saved.history_timestamps[:-1] == before.history_timestamps
+    assert saved.updated_at >= before.updated_at
+
+    final = repository.get(job.id)
+
+    assert final.job.state is JobState.FAILED
+    assert final.job.error == error
+    assert final.history_timestamps == saved.history_timestamps
