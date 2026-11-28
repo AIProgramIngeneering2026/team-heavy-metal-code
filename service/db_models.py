@@ -1,4 +1,4 @@
-"""SQLAlchemy schema for the SQLite storage adapter."""
+"""SQLAlchemy schema for the PostgreSQL storage adapter."""
 
 import sqlalchemy as sa
 
@@ -15,17 +15,18 @@ jobs = sa.Table(
     sa.Column("commit_sha", sa.String, nullable=True),
     sa.Column("report", sa.JSON(none_as_null=True), nullable=True),
     sa.Column("error", sa.JSON(none_as_null=True), nullable=True),
-    # Fixed-width UTC ISO 8601 strings preserve timezone and sort chronologically.
-    sa.Column("created_at", sa.String(32), nullable=False),
-    sa.Column("updated_at", sa.String(32), nullable=False),
+    sa.Column("created_at", sa.DateTime(timezone=True), nullable=False),
+    sa.Column("updated_at", sa.DateTime(timezone=True), nullable=False),
     sa.UniqueConstraint("idempotency_key", name="uq_jobs_idempotency_key"),
     sa.CheckConstraint("state IN ('created', 'running', 'done', 'failed')", name="ck_jobs_state"),
     sa.CheckConstraint(
-        "(state = 'done' AND report IS NOT NULL AND json_type(report) <> 'null') OR (state <> 'done' AND report IS NULL)",
+        "(state = 'done' AND report IS NOT NULL AND json_typeof(report) <> 'null') "
+        "OR (state <> 'done' AND report IS NULL)",
         name="ck_jobs_report",
     ),
     sa.CheckConstraint(
-        "(state = 'failed' AND error IS NOT NULL AND json_type(error) <> 'null') OR (state <> 'failed' AND error IS NULL)",
+        "(state = 'failed' AND error IS NOT NULL AND json_typeof(error) <> 'null') "
+        "OR (state <> 'failed' AND error IS NULL)",
         name="ck_jobs_error",
     ),
     sa.CheckConstraint(
@@ -43,7 +44,7 @@ job_history = sa.Table(
     sa.Column("sequence", sa.Integer, primary_key=True),
     sa.Column("from_state", sa.String, nullable=True),
     sa.Column("to_state", sa.String, nullable=False),
-    sa.Column("created_at", sa.String(32), nullable=False),
+    sa.Column("created_at", sa.DateTime(timezone=True), nullable=False),
     sa.CheckConstraint("sequence >= 0", name="ck_job_history_sequence"),
     sa.CheckConstraint(
         "(sequence = 0 AND from_state IS NULL AND to_state = 'created') "
