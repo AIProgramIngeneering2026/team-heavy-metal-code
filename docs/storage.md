@@ -232,7 +232,7 @@ PostgreSQL и самостоятельно применяют миграции.
 Запуск тестов без подключения к PostgreSQL:
 
 ```shell
-python -m pytest -q --ignore=tests/test_migrations.py --ignore=tests/test_postgres_repository.py
+python -m pytest -q --ignore=tests/test_migrations.py --ignore-glob="tests/test_postgres_*.py"
 ```
 
 Эта команда исключает интеграционные тесты хранилища
@@ -244,10 +244,22 @@ python -m pytest -q --ignore=tests/test_migrations.py --ignore=tests/test_postgr
 python -m pytest tests/test_migrations.py -q
 ```
 
-Тесты PostgreSQL Repository:
+Интеграционные тесты PostgreSQL Repository разделены
+по назначению:
+
+- `tests/test_postgres_repository.py` — основные операции хранения,
+  идемпотентность и переходы состояний;
+- `tests/test_postgres_transactions.py` — атомарность, откат
+  транзакций и конкурентные изменения;
+- `tests/test_postgres_claim.py` — эксклюзивный захват заданий
+  и освобождение блокировок;
+- `tests/test_postgres_recovery.py` — сохранность данных
+  и восстановление после перезапуска.
+
+Запуск всех тестов PostgreSQL Repository:
 
 ```shell
-python -m pytest tests/test_postgres_repository.py -q
+python -m pytest -q tests/test_postgres_repository.py tests/test_postgres_transactions.py tests/test_postgres_claim.py tests/test_postgres_recovery.py
 ```
 
 Полный набор тестов проекта:

@@ -6,6 +6,8 @@ import sqlalchemy as sa
 from alembic import command
 from alembic.config import Config
 
+from service.postgres_repository import PostgresJobRepository
+
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -67,3 +69,8 @@ def migrated_db():
             command.downgrade(config, "base")
     finally:
         engine.dispose()
+
+@pytest.fixture
+def repository(migrated_db):
+    _, engine = migrated_db
+    return PostgresJobRepository(engine)

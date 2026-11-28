@@ -109,7 +109,7 @@ python -m pytest -q
 Для запуска тестов без подключения к PostgreSQL:
 
 ```shell
-python -m pytest -q --ignore=tests/test_migrations.py --ignore=tests/test_postgres_repository.py
+python -m pytest -q --ignore=tests/test_migrations.py --ignore-glob="tests/test_postgres_*.py"
 ```
 
 Этот вариант исключает интеграционные тесты хранилища и миграций.
@@ -132,7 +132,11 @@ python -m pytest -q --ignore=tests/test_migrations.py --ignore=tests/test_postgr
 - Н48 «Двойное списание» — аналогом является повторное выполнение одного задания. Хранилище обеспечивает эксклюзивный захват created и запрещает повторный захват терминальных Job.
 - Н49 «Старый ключ, новое тело» — хранилище возвращает существующее задание без изменения его параметров и создания дубликата. Проверка совпадения параметров и возврат HTTP 409 относятся к прикладному слою.
 
-Гарантии хранилища проверяются интеграционными тестами
-в `tests/test_postgres_repository.py`.
+Гарантии хранилища проверяются интеграционными тестами:
+
+- `tests/test_postgres_repository.py` — операции хранения и идемпотентность;
+- `tests/test_postgres_transactions.py` — атомарность и конкурентные изменения;
+- `tests/test_postgres_claim.py` — эксклюзивный захват заданий;
+- `tests/test_postgres_recovery.py` — сохранность данных и восстановление.
 Проверка соответствующего поведения HTTP API выполняется
 при интеграции прикладных компонентов.
