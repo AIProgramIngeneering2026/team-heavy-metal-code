@@ -219,6 +219,25 @@ def test_unexpected_read_failure_is_sanitized(client, service):
     assert_error(client.get("/jobs/job-123"), 500, "internal_error")
 
 
+@pytest.mark.parametrize("field", ["created_at", "updated_at"])
+@pytest.mark.parametrize("operation", ["create", "get"])
+def test_saved_timestamp_without_timezone_returns_safe_500(client, service, view_factory, field, operation):
+    valid_view = view_factory()
+    invalid_view = replace(valid_view, **{field: getattr(valid_view, field).replace(tzinfo=None)})
+    service.result = CreationResult(invalid_view, True)
+    service.views[invalid_view.id] = invalid_view
+
+    if operation == "create":
+        response = client.post("/jobs", json=PAYLOAD, headers=HEADERS)
+    else:
+        response = client.get("/jobs/job-123")
+
+    assert_error(response, 500, "internal_error")
+    assert "timezone_aware" not in response.text
+    assert "created_at" not in response.text
+    assert "updated_at" not in response.text
+
+
 @pytest.mark.parametrize("corruption", ["missing_report", "duplicate_checks", "wrong_summary", "unknown_failure"])
 def test_invalid_saved_representation_is_not_published(client, service, view_factory, done_report, corruption):
     view = view_factory(JobState.DONE, report=done_report)

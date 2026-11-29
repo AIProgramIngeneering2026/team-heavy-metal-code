@@ -34,6 +34,8 @@ class JobService(Protocol):
 
 Сервис возвращает копии сохранённых данных. Адаптер не изменяет Job и не вызывает его переходы. Отчёт из Dispatcher остаётся в прежнем формате: `repository_url`, `profile`, `commit_sha`, `compliant`, `results`. На HTTP-границе он превращается в `job_id`, `repository_url`, `profile`, `commit_sha`, `requirements_met`, `checks`. Пример настоящего отчёта получен через Registry, Dispatcher и оба Tool в фикстуре `done_report` HTTP-тестов.
 
+Поля `created_at` и `updated_at` проверяются типом `AwareDatetime` в `api.models.JobBase` при построении ответа как POST, так и GET. Если сервис передал время без часового пояса, HTTP-адаптер возвращает безопасный `500 internal_error` вместо публикации некорректной даты; подробности ошибки валидации остаются внутри сервиса. Эти случаи проверяет `test_saved_timestamp_without_timezone_returns_safe_500` для обоих полей и обеих операций.
+
 В `created` и `running` нет отчёта и причины отказа. В `done` есть пять уникальных проверок профиля `basic` и отдельное состояние рекомендаций. Найденное нарушение требования остаётся результатом `done` с `requirements_met=false`. В `failed` есть причина технического отказа, отчёта нет. HTTP 200 при чтении `failed` означает успешное чтение состояния, как предусмотрено контрактом p2.
 
 Коды сохранённых отказов: `repository_not_found`, `github_access_denied`, `github_rate_limited`, `github_unavailable`, `interrupted`, `invalid_tool_parameters`, `snapshot_incomplete`, `tool_execution_failed`. Последние четыре добавлены в OpenAPI для отказов ядра p3 и восстановления после перезапуска. Сообщение для клиента выбирает адаптер по коду; исходные тексты исключений, SQL и пути он не возвращает. Неизвестный код или повреждённый отчёт дают безопасный HTTP 500.
