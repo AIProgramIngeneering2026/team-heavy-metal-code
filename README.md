@@ -2,7 +2,7 @@
 
 Командный проект heavy-metal-code по дисциплине «Программная инженерия».
 
-## Проблема и пользователи
+## Описание проекта
 
 Перед сдачей учебного проекта студенту нужно проверить наличие обязательных файлов и полноту README. Преподавателю приходится повторять эти проверки для множества репозиториев. Ручная проверка занимает время, а отдельные требования легко пропустить.
 
@@ -52,7 +52,7 @@
 
 Основной сценарий и критерии приёмки описаны в [docs/requirements.md](docs/requirements.md).
 
-## Подготовка окружения
+## Запуск
 
 Для доменного ядра нужен Python 3.11 или новее. HTTP API, база данных и сетевые обращения для запуска тестов ядра не требуются.
 
@@ -109,10 +109,10 @@ python -m pytest -q
 Для запуска тестов без подключения к PostgreSQL:
 
 ```shell
-python -m pytest -q --ignore=tests/test_migrations.py --ignore-glob="tests/test_postgres_*.py"
+python -m pytest -q --ignore=tests/test_migrations.py --ignore-glob="tests/test_postgres_*.py" --ignore=tests/api/test_idempotency.py --ignore=tests/api/test_runtime.py
 ```
 
-Этот вариант исключает интеграционные тесты хранилища и миграций.
+Этот вариант исключает тесты PostgreSQL, миграций, интеграционной идемпотентности и рабочей точки сборки.
 Для полной проверки проекта необходимо выполнить все тесты
 с настроенной тестовой базой PostgreSQL.
 
@@ -124,19 +124,35 @@ python -m pytest -q --ignore=tests/test_migrations.py --ignore-glob="tests/test_
 
 ## HTTP API (практика 4)
 
-HTTP-адаптер предоставляет `POST /jobs` и `GET /jobs/{job_id}`. Контракт находится в [docs/api/openapi.yaml](docs/api/openapi.yaml); тесты в [tests/api](tests/api) проверяют реальные HTTP-ответы по этому файлу. Правила переходов состояний остаются в `core.Job`.
+HTTP-адаптер предоставляет `POST /jobs` и `GET /jobs/{job_id}`. Контракт находится в [docs/api/openapi.yaml](docs/api/openapi.yaml); тесты в [tests/api](tests/api) проверяют HTTP-ответы по контракту. Правила переходов состояний остаются в `core/job.py`.
 
-После установки зависимостей можно запустить адаптер для просмотра Swagger:
+После подготовки PostgreSQL и настройки `DATABASE_URL` согласно [docs/storage.md](docs/storage.md) примените миграции и запустите рабочее приложение из корня репозитория:
 
 ```shell
-python -m uvicorn api.app:app --host 127.0.0.1 --port 8000
+python -m alembic upgrade head
+python -m uvicorn service.runtime:app --host 127.0.0.1 --port 8000
 ```
+
+Используйте отдельную базу приложения, не `TEST_DATABASE_URL`. Поддерживается один экземпляр приложения с одним фоновым Worker; не запускайте несколько процессов Uvicorn с общей базой. Для проверки публичных репозиториев необходим доступ к GitHub API; действуют его ограничения запросов.
 
 Swagger UI доступен по адресу <http://127.0.0.1:8000/docs>, сгенерированная схема — <http://127.0.0.1:8000/openapi.json>.
 
-В этой точке входа пока не подключён сервис хранения и выполнения: корректные запросы к `/jobs` вернут `500 internal_error`. Для рабочего запуска точка сборки должна передать реализацию `JobService` в `create_app(service=...)`. База, миграции, обработчик заданий и адаптер GitHub подключаются отдельными блоками p4. Интерфейс для согласования и пример сборки описаны в [docs/http-api.md](docs/http-api.md).
+Для проверки через Swagger откройте `POST /jobs`, нажмите Try it out, задайте новый `Idempotency-Key` и тело запроса, например:
 
-Все тесты, включая HTTP и проверку OpenAPI, запускаются общей командой `python -m pytest -q` из раздела «Тестирование». Они не требуют сети и базы данных. Только HTTP-тесты: `python -m pytest tests/api -q`.
+```json
+{
+  "repository_url": "https://github.com/AIProgramIngeneering2026/team-heavy-metal-code",
+  "profile": "basic"
+}
+```
+
+Новый запрос возвращает HTTP 202 и идентификатор Job. Через `GET /jobs/{job_id}` можно получить состояние и дождаться `done` с отчётом либо `failed` с технической ошибкой. Повторный POST с тем же ключом и параметрами возвращает HTTP 200 и тот же Job; при других корректных параметрах — HTTP 409. Сохранённый отчёт доступен после перезапуска приложения с той же базой.
+
+Точка сборки [`service/runtime.py`](service/runtime.py) подключает PostgreSQL, прикладной сервис, GitHub, Dispatcher и Worker через lifespan FastAPI. При старте Worker восстанавливает прерванные задания, при остановке завершает текущую обработку до закрытия ресурсов. Миграции применяются отдельно.
+
+`api.app:app` остаётся изолированным HTTP-адаптером для просмотра контракта, а не рабочей точкой запуска сервиса. Подробнее: [docs/http-api.md](docs/http-api.md), [docs/job-service.md](docs/job-service.md).
+
+Полный набор тестов запускается командой `python -m pytest -q` с отдельной тестовой PostgreSQL. Тесты `python -m pytest tests/api -q` также включают интеграционные проверки с БД. Внешние HTTP-ответы GitHub в автоматических тестах рабочей сборки подменяются, поэтому реальная сеть им не нужна.
 
 ## Наш API против нарушений
 
@@ -154,5 +170,4 @@ Swagger UI доступен по адресу <http://127.0.0.1:8000/docs>, сг
 - `tests/test_postgres_transactions.py` — атомарность и конкурентные изменения;
 - `tests/test_postgres_claim.py` — эксклюзивный захват заданий;
 - `tests/test_postgres_recovery.py` — сохранность данных и восстановление.
-Проверка соответствующего поведения HTTP API выполняется
-при интеграции прикладных компонентов.
+Поведение HTTP API с постоянным хранилищем проверяется в `tests/api/test_idempotency.py` и `tests/api/test_runtime.py`.
