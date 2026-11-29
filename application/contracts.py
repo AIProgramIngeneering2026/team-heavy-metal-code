@@ -1,10 +1,11 @@
-"""Proposed boundary between the HTTP adapter and the job service (p4 block 3)."""
+"""Application contracts for job management and repository snapshots."""
 
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Protocol
 
 from core.job import JobState
+from core.snapshot_source import SnapshotSource as SnapshotSource
 
 
 @dataclass(frozen=True)
@@ -32,7 +33,7 @@ class CreationResult:
 
 class JobService(Protocol):
     def create_job(
-        self, *, repository_url: str, profile: str, idempotency_key: str
+            self, *, repository_url: str, profile: str, idempotency_key: str
     ) -> CreationResult:
         """Save a new job, return an existing one, or raise a conflict.
 

@@ -1,5 +1,7 @@
 """Application errors carry no HTTP or database dependency."""
 
+from core.snapshot_source import SnapshotSourceError as SnapshotSourceError
+
 
 class JobNotFoundError(LookupError):
     pass

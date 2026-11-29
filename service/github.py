@@ -4,8 +4,8 @@ import re
 
 import httpx
 
+from core.snapshot_source import SnapshotSourceError
 from core.tool_contract import RepositorySnapshot
-
 
 REPOSITORY_URL = re.compile(r"https://github.com/([A-Za-z0-9-]+)/([A-Za-z0-9_.-]+)/?")
 SHA = re.compile(r"[0-9a-f]{40}")
@@ -22,10 +22,9 @@ def repository_match(url: str):
     return match if match and match[2] not in {".", ".."} else None
 
 
-class GitHubError(Exception):
+class GitHubError(SnapshotSourceError):
     def __init__(self, code: str):
-        super().__init__(MESSAGES[code])
-        self.code = code
+        super().__init__(code, MESSAGES[code])
 
 
 class GitHub:
@@ -42,11 +41,11 @@ class GitHub:
         if status == 404:
             raise GitHubError("repository_not_found")
         if status == 429 or (
-            status == 403 and (
+                status == 403 and (
                 response.headers.get("x-ratelimit-remaining") == "0"
                 or "retry-after" in response.headers
                 or "rate limit" in response.text.lower()
-            )
+        )
         ):
             raise GitHubError("github_rate_limited")
         if status in {401, 403, 451}:
