@@ -234,6 +234,33 @@ def test_source_failure_is_persisted(components, phase, code):
 
     assert tool.calls == 0
 
+@pytest.mark.parametrize("phase", ["resolve", "snapshot"])
+def test_unexpected_source_failure_is_persisted_safely(components, phase):
+    repository, service, source, tool, _, worker = components
+    job_id = create_job(service)
+
+    setattr(
+        source,
+        f"{phase}_error",
+        RuntimeError("private internal information"),
+    )
+
+    assert worker.process_job(job_id) is True
+
+    job = repository.get(job_id).job
+
+    assert job.state is JobState.FAILED
+    assert job.error["code"] == "github_unavailable"
+    assert "private internal information" not in str(job.error)
+    assert job.report is None
+    assert tool.calls == 0
+
+    if phase == "resolve":
+        assert job.commit_sha is None
+        assert source.snapshot_calls == 0
+    else:
+        assert job.commit_sha == SHA
+
 
 @pytest.mark.parametrize("invalid_snapshot", [
     RepositorySnapshot(URL, "c" * 40, (), {}),
@@ -264,7 +291,7 @@ def test_invalid_snapshot_does_not_execute_tools(
     assert tool.calls == 0
 
 
-def test_tool_exception_is_persisted_safely(components):
+def test_tool_exception_is_persisted_safely(components, caplog):
     repository, service, _, tool, _, worker = components
     tool.error = RuntimeError("private internal information")
 
@@ -278,6 +305,12 @@ def test_tool_exception_is_persisted_safely(components):
     assert job.error["code"] == "tool_execution_failed"
     assert "private internal information" not in str(job.error)
     assert job.report is None
+
+    assert (
+        f"Job {job_id}: Tool {tool.name} execution failed (RuntimeError)"
+        in caplog.text
+    )
+    assert "private internal information" not in caplog.text
 
 
 def test_tool_error_preserves_code(components):

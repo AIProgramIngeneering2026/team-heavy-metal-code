@@ -218,7 +218,13 @@ class Dispatcher:
         for tool, params in configured_tools:
             try:
                 outcome = tool.execute(ToolCall(snapshot=snapshot, params=params))
-            except Exception:
+            except Exception as error:
+                logger.error(
+                    "Job %s: Tool %s execution failed (%s)",
+                    job.id,
+                    tool.name,
+                    type(error).__name__,
+                )
                 job.fail(
                     {
                         "code": TOOL_EXECUTION_FAILED,
