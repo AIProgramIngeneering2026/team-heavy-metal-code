@@ -1,6 +1,6 @@
 # Стратегия тестирования
 
-Пункты p5 **5.1 и 5.6**, владелец — **IlyaSv1**, [задача №43](https://github.com/AIProgramIngeneering2026/team-heavy-metal-code/issues/43). База анализа — [500fb7b](https://github.com/AIProgramIngeneering2026/team-heavy-metal-code/commit/500fb7b): 357 собранных случаев pytest; быстрый набор из README содержит 291 случай. Стратегия описывает проект после p4; новые сценарии блоков 5.2–5.5 уточняются в их PR.
+Пункты p5 **5.1 и 5.6**, владелец — **IlyaSv1**, [задача №43](https://github.com/AIProgramIngeneering2026/team-heavy-metal-code/issues/43). База анализа — [500fb7b](https://github.com/AIProgramIngeneering2026/team-heavy-metal-code/commit/500fb7b): 357 собранных случаев pytest; быстрый набор из README содержит 291 случай. Проверяем SC-01 (AC-01–AC-04), SC-02 (AC-05–AC-07), SC-03 (AC-08–AC-09), повторы SC-04 и валидацию SC-05 по [требованиям](requirements.md). Стратегия описывает проект после p4; новые сценарии блоков 5.2–5.5 уточняются в их PR.
 
 ## Уровни и изоляция
 
