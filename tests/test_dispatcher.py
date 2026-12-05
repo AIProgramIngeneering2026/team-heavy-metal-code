@@ -178,7 +178,8 @@ def test_dispatcher_run_with_tool_exception_hides_internal_details(caplog):
     job = new_job()
 
     # Act
-    result = dispatcher.run(job, "p", SNAPSHOT)
+    with caplog.at_level("ERROR", logger="core.dispatcher"):
+        result = dispatcher.run(job, "p", SNAPSHOT)
 
     # Assert
     assert result is None
@@ -191,6 +192,14 @@ def test_dispatcher_run_with_tool_exception_hides_internal_details(caplog):
         "message": "Tool execution failed",
         "details": {"tool": "boom"},
     }
+
+    assert any(
+        record.name == "core.dispatcher"
+        and record.levelname == "ERROR"
+        and "boom" in record.getMessage()
+        and job.id in record.getMessage()
+        for record in caplog.records
+    )
 
     assert "secret internals" not in caplog.text
     assert len(tool.calls) == 1

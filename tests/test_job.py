@@ -441,7 +441,7 @@ def test_job_state_when_assigned_directly_rejects_assignment():
 def test_job_start_when_concurrent_accepts_only_one_attempt():
     """Злодейство З1: параллельные start не должны дважды принять Job."""
     job = make_job()
-    barrier = threading.Barrier(8)
+    barrier = threading.Barrier(8, timeout=10)
     outcomes = []
     outcomes_lock = threading.Lock()
 
@@ -457,15 +457,20 @@ def test_job_start_when_concurrent_accepts_only_one_attempt():
             outcomes.append(outcome)
 
     threads = [
-        threading.Thread(target=attempt_start, args=(index,))
+        threading.Thread(
+            target=attempt_start,
+            args=(index,),
+            daemon=True,
+        )
         for index in range(8)
     ]
 
     for thread in threads:
         thread.start()
     for thread in threads:
-        thread.join()
+        thread.join(timeout=10)
 
+    assert all(not thread.is_alive() for thread in threads)
     assert outcomes.count("accepted") == 1
     assert outcomes.count("rejected") == 7
     assert job.state is JobState.RUNNING

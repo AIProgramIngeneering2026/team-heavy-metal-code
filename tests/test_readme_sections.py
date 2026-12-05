@@ -441,3 +441,53 @@ def test_readme_sections_execute_with_markdown_comments_and_fences_filters_headi
     # Assert
     assert isinstance(result, ToolResult)
     assert result.results[0].status is expected_status
+
+
+def test_readme_sections_execute_with_nested_path_uses_selected_file():
+    # Arrange
+    snapshot = RepositorySnapshot(
+        repository_url="https://github.com/example/project",
+        commit_sha="abc123",
+        paths=("README.md", "docs/README.md"),
+        text_files={
+            "README.md": "# Запуск\n",
+            "docs/README.md": (
+                "# Тестирование\n"
+                "# Описание проекта\n"
+            ),
+        },
+    )
+
+    call = ToolCall(
+        snapshot=snapshot,
+        params={
+            "readme_path": "docs/README.md",
+            "required_sections": [
+                "Запуск",
+                "Описание проекта",
+                "Тестирование",
+            ],
+        },
+    )
+
+    # Act
+    result = ReadmeSectionsTool().execute(call)
+
+    # Assert
+    assert isinstance(result, ToolResult)
+    assert result.tool == "readme_sections"
+
+    assert [item.check_name for item in result.results] == [
+        "section:docs/README.md:Запуск",
+        "section:docs/README.md:Описание проекта",
+        "section:docs/README.md:Тестирование",
+    ]
+
+    assert [item.status for item in result.results] == [
+        False, True, True
+    ]
+
+    assert all(
+        isinstance(item.details, str) and item.details.strip()
+        for item in result.results
+    )
