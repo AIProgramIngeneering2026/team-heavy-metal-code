@@ -3,7 +3,6 @@ import threading
 import pytest
 
 from core import (
-    ALLOWED_TRANSITIONS,
     InvalidStateTransition,
     Job,
     JobState,
@@ -15,7 +14,7 @@ def make_job() -> Job:
     return Job(operation="check_repository", params={})
 
 
-def test_normal_successful_lifecycle():
+def test_job_lifecycle_when_checks_complete_stores_report():
     """Обычный путь: created → running → done."""
     job = make_job()
     report = {"compliant": False, "checks": [{"name": "README.md", "passed": False}]}
@@ -36,7 +35,7 @@ def test_normal_successful_lifecycle():
     "initial_state",
     [JobState.CREATED, JobState.RUNNING],
 )
-def test_technical_failure_is_allowed_from_created_or_running(initial_state):
+def test_job_fail_from_created_or_running_sets_failed_state(initial_state):
     """Технический отказ возможен до получения SHA и во время проверок."""
     job = make_job()
     if initial_state is JobState.RUNNING:
@@ -51,7 +50,7 @@ def test_technical_failure_is_allowed_from_created_or_running(initial_state):
 
 
 @pytest.mark.parametrize("terminal_state", [JobState.DONE, JobState.FAILED])
-def test_terminal_job_cannot_change_state(terminal_state):
+def test_job_start_from_terminal_state_rejects_transition(terminal_state):
     """Завершённые задания нельзя запустить или завершить повторно."""
     job = make_job()
     job.start("commit-123")
@@ -71,7 +70,7 @@ def test_terminal_job_cannot_change_state(terminal_state):
     assert job.history == history_before
 
 
-def test_created_job_cannot_finish_without_running():
+def test_job_finish_from_created_rejects_transition():
     """Злодейство З5: нельзя получить успешный результат, не начав обработку."""
     job = make_job()
     history_before = job.history
@@ -84,7 +83,7 @@ def test_created_job_cannot_finish_without_running():
     assert job.history == history_before
 
 
-def test_failed_job_cannot_become_done():
+def test_job_finish_from_failed_rejects_transition():
     """Злодейство З4: failed нельзя превратить в done."""
     job = make_job()
     job.fail({"code": "github_error", "message": "Request failed"})
@@ -98,7 +97,7 @@ def test_failed_job_cannot_become_done():
     assert job.history == history_before
 
 
-def test_done_job_cannot_become_failed():
+def test_job_fail_from_done_rejects_transition():
     """Злодейство З4: done нельзя превратить в failed."""
     job = make_job()
     job.start("commit-123")
@@ -113,7 +112,7 @@ def test_done_job_cannot_become_failed():
     assert job.history == history_before
 
 
-def test_running_job_cannot_be_started_twice():
+def test_job_start_from_running_rejects_transition():
     """Злодейство З1: один Job нельзя запустить повторно, пока он running."""
     job = make_job()
     job.start("commit-123")
@@ -127,7 +126,7 @@ def test_running_job_cannot_be_started_twice():
     assert job.history == history_before
 
 
-def test_done_job_cannot_be_started_again():
+def test_job_start_from_done_rejects_transition():
     """Злодейство З6: завершённый Job не запускается повторно."""
     job = make_job()
     job.start("commit-123")
@@ -142,7 +141,7 @@ def test_done_job_cannot_be_started_again():
     assert job.history == history_before
 
 
-def test_cancel_is_not_supported():
+def test_job_cancel_from_created_rejects_operation():
     """Злодейство З3 неприменимо как отмена: команда явно не поддерживается."""
     job = make_job()
     history_before = job.history
@@ -154,7 +153,7 @@ def test_cancel_is_not_supported():
     assert job.history == history_before
 
 
-def test_restart_fails_running_job_as_interrupted():
+def test_job_recovery_from_running_sets_interrupted_error():
     """Злодейство З2: работающий Job после перезапуска становится failed."""
     job = make_job()
     job.start("commit-123")
@@ -166,7 +165,7 @@ def test_restart_fails_running_job_as_interrupted():
     assert job.report is None
 
 
-def test_restart_leaves_created_job_unchanged():
+def test_job_recovery_from_created_preserves_state():
     """Созданное задание можно подобрать после перезапуска."""
     job = make_job()
 
@@ -176,81 +175,262 @@ def test_restart_leaves_created_job_unchanged():
     assert job.error is None
 
 
-def test_restart_does_not_change_terminal_job():
-    """Перезапуск не должен менять уже завершённое задание."""
+@pytest.mark.parametrize(
+    "terminal_state",
+    [JobState.DONE, JobState.FAILED],
+)
+def test_job_recovery_from_terminal_state_preserves_data(terminal_state):
+    """Перезапуск не должен менять завершённое задание."""
+
+    # Arrange
     job = make_job()
     job.start("commit-123")
-    job.finish({"checks": []})
-    history_before = job.history
 
+    if terminal_state is JobState.DONE:
+        job.finish({"checks": []})
+    else:
+        job.fail({
+            "code": "tool_execution_failed",
+            "message": "Tool failed",
+        })
+
+    before = (
+        job.state,
+        job.commit_sha,
+        job.report,
+        job.error,
+        job.history,
+    )
+
+    # Act
     job.recover_after_restart()
 
-    assert job.state is JobState.DONE
+    # Assert
+    after = (
+        job.state,
+        job.commit_sha,
+        job.report,
+        job.error,
+        job.history,
+    )
+    assert after == before
+
+
+@pytest.mark.parametrize(
+    "commit_sha",
+    [None, "", " ", "\t\n", 123],
+    ids=["none", "empty", "spaces", "whitespace", "integer"],
+)
+def test_job_start_with_invalid_sha_preserves_state_and_data(commit_sha):
+    # Arrange
+    job = make_job()
+    history_before = job.history
+
+    # Act
+    with pytest.raises(ValueError):
+        job.start(commit_sha)
+
+    # Assert
+    assert job.state is JobState.CREATED
+    assert job.commit_sha is None
+    assert job.report is None
+    assert job.error is None
     assert job.history == history_before
 
 
-def test_invalid_commit_sha_does_not_change_job():
-    """Неверные параметры не должны частично менять состояние."""
-    job = make_job()
-
-    with pytest.raises(ValueError):
-        job.start(" ")
-
-    assert job.state is JobState.CREATED
-    assert job.commit_sha is None
-
-
-def test_done_requires_report():
-    """Нельзя перевести running в done без отчёта."""
+def test_job_finish_without_report_preserves_state_and_data():
+    # Arrange
     job = make_job()
     job.start("commit-123")
     history_before = job.history
 
+    # Act
     with pytest.raises(ValueError):
         job.finish(None)
 
+    # Assert
     assert job.state is JobState.RUNNING
+    assert job.commit_sha == "commit-123"
     assert job.report is None
+    assert job.error is None
+    assert job.history == history_before
+
+@pytest.mark.parametrize(
+    "source, expected_sha",
+    [
+        (JobState.CREATED, None),
+        (JobState.RUNNING, "commit-123"),
+    ],
+)
+def test_job_fail_without_error_preserves_state_and_data(
+    source, expected_sha,
+):
+    # Arrange
+    job = make_job_in_state(source)
+    history_before = job.history
+
+    # Act
+    with pytest.raises(ValueError):
+        job.fail(None)
+
+    # Assert
+    assert job.state is source
+    assert job.commit_sha == expected_sha
+    assert job.report is None
+    assert job.error is None
     assert job.history == history_before
 
 
-def test_all_forbidden_transitions_are_rejected():
-    """Перебирает пары состояний, запрещённые диаграммой."""
-    for source, targets in ALLOWED_TRANSITIONS.items():
-        for target in JobState:
-            if target in targets:
-                continue
+def make_job_in_state(state: JobState) -> Job:
+    job = make_job()
 
-            job = make_job()
+    if state in (JobState.RUNNING, JobState.DONE):
+        job.start("commit-123")
 
-            # Подготавливаем Job в исходном состоянии.
-            if source is JobState.RUNNING:
-                job.start("commit-123")
-            elif source is JobState.DONE:
-                job.start("commit-123")
-                job.finish({"checks": []})
-            elif source is JobState.FAILED:
-                job.fail({"code": "error", "message": "Failed"})
+    if state is JobState.DONE:
+        job.finish({"checks": [{"passed": True}]})
+    elif state is JobState.FAILED:
+        job.fail({
+            "code": "github_unavailable",
+            "message": "GitHub unavailable",
+        })
 
-            state_before = job.state
-            history_before = job.history
-
-            with pytest.raises(
-                InvalidStateTransition,
-                match=f"{source.value} -> {target.value}",
-            ):
-                job.transition_to(
-                    target,
-                    commit_sha="commit-456",
-                    report={"checks": []},
-                    error={"code": "error", "message": "Failed"},
-                )
-
-            assert job.state is state_before
-            assert job.history == history_before
+    return job
 
 
-def test_state_cannot_be_assigned_directly():
+# Expected transitions are defined by docs/architecture.md,
+# independently of ALLOWED_TRANSITIONS in the production code.
+@pytest.mark.parametrize(
+    "source, target, kwargs, expected_sha, expected_report, expected_error",
+    [
+        (
+                JobState.CREATED,
+                JobState.RUNNING,
+                {"commit_sha": "commit-456"},
+                "commit-456",
+                None,
+                None,
+        ),
+        (
+                JobState.CREATED,
+                JobState.FAILED,
+                {
+                    "error": {
+                        "code": "github_unavailable",
+                        "message": "GitHub unavailable",
+                    }
+                },
+                None,
+                None,
+                {
+                    "code": "github_unavailable",
+                    "message": "GitHub unavailable",
+                },
+        ),
+        (
+                JobState.RUNNING,
+                JobState.DONE,
+                {"report": {"checks": []}},
+                "commit-123",
+                {"checks": []},
+                None,
+        ),
+        (
+                JobState.RUNNING,
+                JobState.FAILED,
+                {
+                    "error": {
+                        "code": "tool_execution_failed",
+                        "message": "Tool failed",
+                    }
+                },
+                "commit-123",
+                None,
+                {
+                    "code": "tool_execution_failed",
+                    "message": "Tool failed",
+                },
+        ),
+    ],
+)
+def test_job_transition_when_allowed_updates_state_and_data(
+        source, target, kwargs,
+        expected_sha, expected_report, expected_error,
+):
+    # Arrange
+    job = make_job_in_state(source)
+    assert job.state is source
+    history_before = job.history
+
+    # Act
+    job.transition_to(target, **kwargs)
+
+    # Assert
+    assert job.state is target
+    assert job.commit_sha == expected_sha
+    assert job.report == expected_report
+    assert job.error == expected_error
+    assert job.history == history_before + ((source, target),)
+
+
+@pytest.mark.parametrize(
+    "source, target",
+    [
+        (JobState.CREATED, JobState.CREATED),
+        (JobState.CREATED, JobState.DONE),
+        (JobState.RUNNING, JobState.CREATED),
+        (JobState.RUNNING, JobState.RUNNING),
+        (JobState.DONE, JobState.CREATED),
+        (JobState.DONE, JobState.RUNNING),
+        (JobState.DONE, JobState.DONE),
+        (JobState.DONE, JobState.FAILED),
+        (JobState.FAILED, JobState.CREATED),
+        (JobState.FAILED, JobState.RUNNING),
+        (JobState.FAILED, JobState.DONE),
+        (JobState.FAILED, JobState.FAILED),
+    ],
+)
+def test_job_transition_when_forbidden_preserves_state_and_data(
+        source, target,
+):
+    # Arrange
+    job = make_job_in_state(source)
+    assert job.state is source
+    before = (
+        job.state,
+        job.commit_sha,
+        job.report,
+        job.error,
+        job.history,
+    )
+
+    # Act
+    with pytest.raises(
+            InvalidStateTransition,
+            match=f"{source.value} -> {target.value}",
+    ):
+        job.transition_to(
+            target,
+            commit_sha="commit-456",
+            report={"checks": []},
+            error={
+                "code": "tool_execution_failed",
+                "message": "Tool failed",
+            },
+        )
+
+    # Assert
+    after = (
+        job.state,
+        job.commit_sha,
+        job.report,
+        job.error,
+        job.history,
+    )
+    assert after == before
+
+
+def test_job_state_when_assigned_directly_rejects_assignment():
     """Состояние изменяется только через методы перехода."""
     job = make_job()
 
@@ -258,7 +438,7 @@ def test_state_cannot_be_assigned_directly():
         job.state = JobState.DONE
 
 
-def test_concurrent_start_is_accepted_only_once():
+def test_job_start_when_concurrent_accepts_only_one_attempt():
     """Злодейство З1: параллельные start не должны дважды принять Job."""
     job = make_job()
     barrier = threading.Barrier(8)
@@ -289,4 +469,3 @@ def test_concurrent_start_is_accepted_only_once():
     assert outcomes.count("accepted") == 1
     assert outcomes.count("rejected") == 7
     assert job.state is JobState.RUNNING
-
