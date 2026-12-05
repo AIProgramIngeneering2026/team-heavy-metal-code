@@ -6,7 +6,7 @@ from core.tool_contract import RepositorySnapshot
 
 
 
-def test_snapshot_text_files_cannot_be_modified():
+def test_snapshot_text_files_when_modified_rejects_assignment():
     # Arrange
     snapshot = RepositorySnapshot(
         repository_url="https://github.com/example/project",
@@ -15,20 +15,21 @@ def test_snapshot_text_files_cannot_be_modified():
         text_files={"README.md": "# Проект"},
     )
 
-    # Act / Assert
     mutable_view = cast(
         MutableMapping[str, str],
         snapshot.text_files,
     )
 
+    # Act
     with pytest.raises(TypeError):
         mutable_view["README.md"] = "# Изменённый проект"
 
+    # Assert
     assert snapshot.text_files["README.md"] == "# Проект"
 
 
 
-def test_snapshot_is_independent_of_original_dictionary():
+def test_snapshot_when_source_dictionary_changes_preserves_content():
     # Arrange
     original_files = {"README.md": "# Проект"}
 

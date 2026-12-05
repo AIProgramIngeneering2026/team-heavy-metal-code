@@ -35,7 +35,7 @@ def snapshot():
     )
 
 
-def test_all_required_sections_present(snapshot):
+def test_readme_sections_execute_with_existing_sections_returns_successful_checks(snapshot):
     # Arrange
     call = ToolCall(
         snapshot=snapshot,
@@ -66,7 +66,7 @@ def test_all_required_sections_present(snapshot):
     assert all(item.details for item in result.results)
 
 
-def test_missing_section_is_failed_check(snapshot):
+def test_readme_sections_execute_with_missing_section_returns_failed_check(snapshot):
     call = ToolCall(
         snapshot=snapshot,
         params={
@@ -83,7 +83,7 @@ def test_missing_section_is_failed_check(snapshot):
     ]
 
 
-def test_word_in_paragraph_is_not_heading(snapshot):
+def test_readme_sections_execute_with_paragraph_text_returns_failed_check(snapshot):
     call = ToolCall(
         snapshot=snapshot,
         params={
@@ -98,7 +98,7 @@ def test_word_in_paragraph_is_not_heading(snapshot):
     assert result.results[0].status is False
 
 
-def test_heading_inside_code_block_is_ignored(snapshot):
+def test_readme_sections_execute_with_heading_in_code_block_ignores_heading(snapshot):
     call = ToolCall(
         snapshot=snapshot,
         params={
@@ -113,7 +113,7 @@ def test_heading_inside_code_block_is_ignored(snapshot):
     assert result.results[0].status is False
 
 
-def test_heading_is_case_sensitive(snapshot):
+def test_readme_sections_execute_with_different_case_returns_failed_check(snapshot):
     call = ToolCall(
         snapshot=snapshot,
         params={
@@ -128,7 +128,7 @@ def test_heading_is_case_sensitive(snapshot):
     assert result.results[0].status is False
 
 
-def test_section_name_is_trimmed(snapshot):
+def test_readme_sections_execute_with_padded_section_name_normalizes_name(snapshot):
     call = ToolCall(
         snapshot=snapshot,
         params={
@@ -146,7 +146,7 @@ def test_section_name_is_trimmed(snapshot):
     )
 
 
-def test_missing_readme_returns_all_failed_checks():
+def test_readme_sections_execute_without_readme_returns_all_failed_checks():
     snapshot = RepositorySnapshot(
         repository_url="https://github.com/example/project",
         commit_sha="abc123",
@@ -173,12 +173,23 @@ def test_missing_readme_returns_all_failed_checks():
     assert all(not item.status for item in result.results)
 
 
-def test_incomplete_snapshot_returns_error():
+@pytest.mark.parametrize(
+    "text_files",
+    [
+        {},
+        {"README.md": None},
+    ],
+    ids=["missing_content", "invalid_content_type"],
+)
+def test_readme_sections_execute_with_incomplete_snapshot_returns_error(
+    text_files,
+):
+    # Arrange
     snapshot = RepositorySnapshot(
         repository_url="https://github.com/example/project",
         commit_sha="abc123",
         paths=("README.md",),
-        text_files={},
+        text_files=text_files,
     )
 
     call = ToolCall(
@@ -189,10 +200,115 @@ def test_incomplete_snapshot_returns_error():
         },
     )
 
+    # Act
     result = ReadmeSectionsTool().execute(call)
 
+    # Assert
     assert isinstance(result, ToolError)
     assert result.code == "snapshot_incomplete"
+    assert result.details == {"path": "README.md"}
+    assert isinstance(result.message, str)
+    assert result.message.strip()
+
+
+@pytest.mark.parametrize(
+    "readme_path",
+    [
+        "../README.md",
+        123,
+        "C:/README.md",
+        "",
+        " README.md ",
+        "docs\\README.md",
+        "/README.md",
+        "docs//README.md",
+        "docs/./README.md",
+        "docs/../README.md",
+        "docs/",
+    ],
+    ids=[
+        "parent_directory",
+        "integer",
+        "windows_absolute_path",
+        "empty_path",
+        "outer_spaces",
+        "backslash",
+        "absolute_path",
+        "double_separator",
+        "current_directory_segment",
+        "parent_directory_segment",
+        "trailing_separator",
+    ],
+)
+def test_readme_sections_execute_with_invalid_path_returns_error(
+    snapshot, readme_path,
+):
+    # Arrange
+    call = ToolCall(
+        snapshot=snapshot,
+        params={
+            "readme_path": readme_path,
+            "required_sections": ["Запуск"],
+        },
+    )
+
+    # Act
+    result = ReadmeSectionsTool().execute(call)
+
+    # Assert
+    assert isinstance(result, ToolError)
+    assert result.code == "invalid_tool_parameters"
+    assert result.details == {"field": "params.readme_path"}
+    assert isinstance(result.message, str)
+    assert result.message.strip()
+
+
+@pytest.mark.parametrize(
+    "sections, expected_field",
+    [
+        ([], "params.required_sections"),
+        ("Запуск", "params.required_sections"),
+        (None, "params.required_sections"),
+        (["Запуск", "Запуск"], "params.required_sections[1]"),
+        ([123], "params.required_sections[0]"),
+        ([""], "params.required_sections[0]"),
+        ([" \t "], "params.required_sections[0]"),
+        (["Запуск", " Запуск "], "params.required_sections[1]"),
+        (["Запуск", None], "params.required_sections[1]"),
+    ],
+    ids=[
+        "empty_list",
+        "wrong_list_type",
+        "none",
+        "duplicate_section",
+        "integer_section",
+        "empty_section",
+        "whitespace_section",
+        "duplicate_after_trimming",
+        "invalid_second_section",
+    ],
+)
+def test_readme_sections_execute_with_invalid_sections_returns_error(
+    snapshot, sections, expected_field,
+):
+    # Arrange
+    call = ToolCall(
+        snapshot=snapshot,
+        params={
+            "readme_path": "README.md",
+            "required_sections": sections,
+        },
+    )
+
+    # Act
+    result = ReadmeSectionsTool().execute(call)
+
+    # Assert
+    assert isinstance(result, ToolError)
+    assert result.code == "invalid_tool_parameters"
+    assert result.details == {"field": expected_field}
+    assert isinstance(result.message, str)
+    assert result.message.strip()
 
 
 @pytest.mark.parametrize(
@@ -203,76 +319,30 @@ def test_incomplete_snapshot_returns_error():
             "params.readme_path",
         ),
         (
-            {
-                "readme_path": "../README.md",
-                "required_sections": ["Запуск"],
-            },
-            "params.readme_path",
-        ),
-        (
-            {
-                "readme_path": 123,
-                "required_sections": ["Запуск"],
-            },
-            "params.readme_path",
-        ),
-        (
-            {
-                "readme_path": "README.md",
-                "required_sections": [],
-            },
+            {"readme_path": "README.md"},
             "params.required_sections",
-        ),
-        (
-            {
-                "readme_path": "README.md",
-                "required_sections": "Запуск",
-            },
-            "params.required_sections",
-        ),
-        (
-            {
-                "readme_path": "README.md",
-                "required_sections": ["Запуск", "Запуск"],
-            },
-            "params.required_sections[1]",
-        ),
-        (
-            {
-                "readme_path": "README.md",
-                "required_sections": [123],
-            },
-            "params.required_sections[0]",
-        ),
-        (
-            {
-                "readme_path": "README.md",
-                "required_sections": [""],
-            },
-            "params.required_sections[0]",
-        ),
-        (
-            {
-                "readme_path": "C:/README.md",
-                "required_sections": ["Запуск"],
-            },
-            "params.readme_path",
         ),
     ],
+    ids=["missing_readme_path", "missing_required_sections"],
 )
-def test_invalid_parameters(snapshot, params, expected_field):
+def test_readme_sections_execute_with_missing_field_returns_error(
+    snapshot, params, expected_field,
+):
+    # Arrange
     call = ToolCall(
         snapshot=snapshot,
         params=params,
     )
 
+    # Act
     result = ReadmeSectionsTool().execute(call)
 
+    # Assert
     assert isinstance(result, ToolError)
     assert result.code == "invalid_tool_parameters"
-    assert result.details is not None
-    assert result.details["field"] == expected_field
-    assert result.message
+    assert result.details == {"field": expected_field}
+    assert isinstance(result.message, str)
+    assert result.message.strip()
 
 
 @pytest.mark.parametrize(
@@ -283,7 +353,7 @@ def test_invalid_parameters(snapshot, params, expected_field):
         "wrong_params",
     ],
 )
-def test_invalid_params_type_returns_error(snapshot, invalid_params):
+def test_readme_sections_execute_with_invalid_params_type_returns_error(snapshot, invalid_params):
     # Arrange
     # Намеренно передаём некорректный тип для проверки валидации.
     # noinspection PyTypeChecker
@@ -303,7 +373,7 @@ def test_invalid_params_type_returns_error(snapshot, invalid_params):
     assert result.details["field"] == "params"
     assert result.message
 
-def test_heading_inside_html_comment_is_ignored():
+def test_readme_sections_execute_with_heading_in_html_comment_ignores_heading():
     # Arrange
     snapshot = RepositorySnapshot(
         repository_url="https://github.com/example/project",
@@ -346,7 +416,7 @@ def test_heading_inside_html_comment_is_ignored():
         ("~~~markdown\n## Запуск\n~~~\n", False),
     ],
 )
-def test_markdown_comment_and_fence_cases(
+def test_readme_sections_execute_with_markdown_comments_and_fences_filters_headings(
     readme_text, expected_status
 ):
     # Arrange
