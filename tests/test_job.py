@@ -390,6 +390,7 @@ def test_job_transition_when_allowed_updates_state_and_data(
         (JobState.FAILED, JobState.FAILED),
     ],
 )
+
 def test_job_transition_when_forbidden_preserves_state_and_data(
         source, target,
 ):
@@ -408,7 +409,7 @@ def test_job_transition_when_forbidden_preserves_state_and_data(
     with pytest.raises(
             InvalidStateTransition,
             match=f"{source.value} -> {target.value}",
-    ):
+    ) as exc_info:
         job.transition_to(
             target,
             commit_sha="commit-456",
@@ -420,6 +421,12 @@ def test_job_transition_when_forbidden_preserves_state_and_data(
         )
 
     # Assert
+    assert exc_info.value.code == "invalid_job_transition"
+    assert exc_info.value.details == {
+        "current_state": source.value,
+        "requested_state": target.value,
+    }
+
     after = (
         job.state,
         job.commit_sha,
