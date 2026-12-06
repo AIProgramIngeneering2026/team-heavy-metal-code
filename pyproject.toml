@@ -19,7 +19,12 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-dev = ["pytest>=9,<10", "PyYAML>=6,<7", "jsonschema>=4,<5"]
+dev = [
+    "pytest>=9,<10",
+    "pytest-cov>=7.1,<8",
+    "PyYAML>=6,<7",
+    "jsonschema>=4,<5",
+]
 
 [tool.setuptools]
 packages = ["core", "application", "api", "service"]
@@ -27,3 +32,11 @@ packages = ["core", "application", "api", "service"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "--import-mode=importlib"
+
+[tool.coverage.run]
+branch = true
+source = ["core", "application", "api", "service"]
+
+[tool.coverage.report]
+show_missing = true
+precision = 2
