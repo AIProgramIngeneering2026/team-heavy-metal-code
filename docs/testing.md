@@ -16,7 +16,7 @@
 
 | Гарантия | Основные доказательства в `tests/` |
 |---|---|
-| Запрещённые переходы не меняют Job; один start при гонке; восстановление running → interrupted | `test_job.py`, `test_job_snapshot.py` |
+| Запрещённые переходы не меняют Job; один start при гонке; восстановление running → interrupted в памяти и из БД | `test_job.py`, `test_job_snapshot.py`; восстановление из PostgreSQL — `test_postgres_recovery.py::test_recover_interrupted_jobs_after_restart` |
 | Неизвестный профиль/операция, неверные параметры; техническая ошибка Tool отличается от найденного нарушения | `test_registry.py`, `test_dispatcher.py`, `test_required_files.py`, `test_readme_sections.py` |
 | Все проверки используют один SHA; неполный снимок и отказы GitHub не дают ложного успеха | `test_github_adapter.py`, `test_worker.py` |
 | Повтор и гонка запросов не создают дубликат; другое тело даёт конфликт; Tool не выполняется повторно | `test_job_service.py`, `test_memory_repository.py`, `api/test_idempotency.py` |

@@ -93,6 +93,38 @@ def test_job_when_finish_races_with_restart_has_one_consistent_terminal_transiti
         assert job.error["code"] == "interrupted"
 
 
+@pytest.mark.parametrize("finish_first", [True, False], ids=["finish-first", "recovery-first"])
+def test_job_when_finish_and_recovery_are_ordered_preserves_terminal_payload(finish_first):
+    # Arrange
+    job = Job("check_repository", {})
+    job.start("fixed-commit")
+    report = {"compliant": True, "results": []}
+
+    # Act
+    if finish_first:
+        job.finish(report)
+        job.recover_after_restart()
+    else:
+        job.recover_after_restart()
+        with pytest.raises(InvalidStateTransition):
+            job.finish(report)
+
+    # Assert
+    expected_state = JobState.DONE if finish_first else JobState.FAILED
+    assert job.state is expected_state
+    assert job.commit_sha == "fixed-commit"
+    assert job.history == (
+        (None, JobState.CREATED),
+        (JobState.CREATED, JobState.RUNNING),
+        (JobState.RUNNING, expected_state),
+    )
+    assert job.report == (report if finish_first else None)
+    assert job.error == (None if finish_first else {
+        "code": "interrupted",
+        "message": "Job interrupted by service restart",
+    })
+
+
 @pytest.mark.parametrize("text, expected", [
     ("````markdown\n```\n## Запуск\n````\n", False),
     ("```markdown\n~~~\n## Запуск\n```\n", False),
