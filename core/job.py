@@ -84,7 +84,11 @@ class Job:
             current = self._state
             if target not in ALLOWED_TRANSITIONS[current]:
                 raise InvalidStateTransition(
-                    f"transition {current.value} -> {target.value} is not allowed"
+                    f"transition {current.value} -> {target.value} is not allowed",
+                    details={
+                        "current_state": current.value,
+                        "requested_state": target.value,
+                    },
                 )
 
             # Проверить параметры до изменения Job, чтобы отказ не оставил

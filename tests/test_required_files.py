@@ -21,7 +21,7 @@ def snapshot():
     )
 
 
-def test_all_required_files_present(snapshot):
+def test_required_files_execute_with_existing_paths_returns_successful_checks(snapshot):
     # Arrange
     tool = RequiredFilesTool()
     call = ToolCall(
@@ -45,12 +45,19 @@ def test_all_required_files_present(snapshot):
     assert all(item.details for item in result.results)
 
 
-def test_missing_file_is_not_technical_error(snapshot):
+def test_required_files_execute_with_missing_paths_returns_all_checks(snapshot):
     # Arrange
     tool = RequiredFilesTool()
     call = ToolCall(
         snapshot=snapshot,
-        params={"required_paths": ["README.md", "LICENSE"]},
+        params={
+            "required_paths": [
+                "LICENSE",
+                "src/main.py",
+                "readme.md",
+                "README.md",
+            ]
+        },
     )
 
     # Act
@@ -58,12 +65,29 @@ def test_missing_file_is_not_technical_error(snapshot):
 
     # Assert
     assert isinstance(result, ToolResult)
-    assert [item.status for item in result.results] == [True, False]
-    assert result.results[1].check_name == "file:LICENSE"
-    assert result.results[1].details
+    assert result.tool == "required_files"
+
+    assert [item.check_name for item in result.results] == [
+        "file:LICENSE",
+        "file:src/main.py",
+        "file:readme.md",
+        "file:README.md",
+    ]
+
+    assert [item.status for item in result.results] == [
+        False,
+        True,
+        False,
+        True,
+    ]
+
+    assert all(
+        isinstance(item.details, str) and item.details.strip()
+        for item in result.results
+    )
 
 
-def test_missing_readme_returns_failed_check():
+def test_required_files_execute_without_readme_returns_failed_check():
     # Arrange
     snapshot = RepositorySnapshot(
         repository_url="https://github.com/example/project",
@@ -85,26 +109,87 @@ def test_missing_readme_returns_failed_check():
 
 
 @pytest.mark.parametrize(
-    "required_paths, expected_field",
+    "params, expected_field",
     [
-        (None, "params.required_paths"),
-        ([], "params.required_paths"),
-        ("README.md", "params.required_paths"),
-        (["README.md", "README.md"], "params.required_paths[1]"),
-        (["../README.md"], "params.required_paths[0]"),
-        (["/README.md"], "params.required_paths[0]"),
-        ([""], "params.required_paths[0]"),
-        ([123], "params.required_paths[0]"),
-        (["C:/README.md"], "params.required_paths[0]"),
+        ({}, "params.required_paths"),
+        ({"required_paths": None}, "params.required_paths"),
+        ({"required_paths": []}, "params.required_paths"),
+        ({"required_paths": "README.md"}, "params.required_paths"),
+        (
+            {"required_paths": ["README.md", "README.md"]},
+            "params.required_paths[1]",
+        ),
+        (
+            {"required_paths": ["../README.md"]},
+            "params.required_paths[0]",
+        ),
+        (
+            {"required_paths": ["/README.md"]},
+            "params.required_paths[0]",
+        ),
+        (
+            {"required_paths": [""]},
+            "params.required_paths[0]",
+        ),
+        (
+            {"required_paths": [123]},
+            "params.required_paths[0]",
+        ),
+        (
+            {"required_paths": ["C:/README.md"]},
+            "params.required_paths[0]",
+        ),
+        (
+            {"required_paths": ["src\\main.py"]},
+            "params.required_paths[0]",
+        ),
+        (
+            {"required_paths": ["src//main.py"]},
+            "params.required_paths[0]",
+        ),
+        (
+            {"required_paths": ["src/./main.py"]},
+            "params.required_paths[0]",
+        ),
+        (
+            {"required_paths": ["src/../README.md"]},
+            "params.required_paths[0]",
+        ),
+        (
+            {"required_paths": ["src/"]},
+            "params.required_paths[0]",
+        ),
+        (
+            {"required_paths": ["README.md", "../LICENSE"]},
+            "params.required_paths[1]",
+        ),
+    ],
+    ids=[
+        "missing_field",
+        "none",
+        "empty_list",
+        "wrong_list_type",
+        "duplicate_path",
+        "parent_directory",
+        "absolute_path",
+        "empty_path",
+        "integer_path",
+        "windows_absolute_path",
+        "backslash",
+        "double_separator",
+        "current_directory_segment",
+        "parent_directory_segment",
+        "trailing_separator",
+        "invalid_second_path",
     ],
 )
-def test_invalid_required_paths(
-    snapshot, required_paths, expected_field
+def test_required_files_execute_with_invalid_paths_returns_error(
+    snapshot, params, expected_field,
 ):
     # Arrange
     call = ToolCall(
         snapshot=snapshot,
-        params={"required_paths": required_paths},
+        params=params,
     )
 
     # Act
@@ -113,8 +198,9 @@ def test_invalid_required_paths(
     # Assert
     assert isinstance(result, ToolError)
     assert result.code == "invalid_tool_parameters"
-    assert result.details["field"] == expected_field
-    assert result.message
+    assert result.details == {"field": expected_field}
+    assert isinstance(result.message, str)
+    assert result.message.strip()
 
 
 
@@ -126,7 +212,7 @@ def test_invalid_required_paths(
         "wrong_params",
     ],
 )
-def test_invalid_params_type_returns_error(snapshot, invalid_params):
+def test_required_files_execute_with_invalid_params_type_returns_error(snapshot, invalid_params):
     # Arrange
     # Намеренно передаём некорректный тип для проверки валидации.
     # noinspection PyTypeChecker

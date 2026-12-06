@@ -15,30 +15,47 @@ class StubTool:
         return call
 
 
-def test_returns_registered_instance_without_executing_it():
+def test_registry_get_with_registered_name_returns_same_instance():
+    # Arrange
     registry = Registry()
     tool = StubTool("sample")
-
     registry.register(tool)
 
-    assert registry.get("sample") is tool
-    assert registry.get("sample") is tool
+    # Act
+    first = registry.get("sample")
+    second = registry.get("sample")
+
+    # Assert
+    assert first is tool
+    assert second is tool
     assert tool.calls == []
 
 
-def test_new_tool_can_be_used_through_the_same_lookup_interface():
+def test_registry_get_with_new_tool_supports_common_interface():
+    # Arrange
     registry = Registry()
     tools = [StubTool("first"), StubTool("new_plugin")]
-    for tool in tools:
-        registry.register(tool)
-    call = object()
 
     for tool in tools:
-        assert registry.get(tool.name).execute(call) is call
+        registry.register(tool)
+
+    call = object()
+
+    # Act
+    results = [
+        registry.get(tool.name).execute(call)
+        for tool in tools
+    ]
+
+    # Assert
+    assert len(results) == len(tools)
+    assert all(result is call for result in results)
+
+    for tool in tools:
         assert tool.calls == [call]
 
 
-def test_unknown_operation_has_a_machine_readable_code_and_name():
+def test_registry_get_with_unknown_name_raises_structured_error():
     registry = Registry()
 
     with pytest.raises(UnknownOperationError) as caught:
@@ -49,7 +66,7 @@ def test_unknown_operation_has_a_machine_readable_code_and_name():
     assert caught.value.details == {"operation": "missing"}
 
 
-def test_failed_lookup_does_not_change_registered_tools():
+def test_registry_get_with_unknown_name_preserves_registered_tools():
     registry = Registry()
     tool = StubTool("existing")
     registry.register(tool)
@@ -62,20 +79,27 @@ def test_failed_lookup_does_not_change_registered_tools():
         registry.get("missing")
 
 
-def test_duplicate_name_does_not_replace_original_tool():
+def test_registry_register_with_duplicate_name_preserves_original_tool():
+    # Arrange
     registry = Registry()
     original = StubTool("same")
     replacement = StubTool("same")
     registry.register(original)
 
+    # Act
     with pytest.raises(DuplicateToolError) as caught:
         registry.register(replacement)
 
+    # Assert
     assert caught.value.code == "duplicate_tool"
+    assert caught.value.operation == "same"
+    assert caught.value.details == {"operation": "same"}
     assert registry.get("same") is original
+    assert original.calls == []
+    assert replacement.calls == []
 
 
-def test_separate_registries_do_not_share_tools():
+def test_registry_get_from_separate_registry_rejects_unknown_tool():
     first = Registry()
     second = Registry()
     first.register(StubTool("local"))
@@ -84,7 +108,7 @@ def test_separate_registries_do_not_share_tools():
         second.get("local")
 
 
-def test_lookup_preserves_case_of_operation_names():
+def test_registry_get_with_different_case_rejects_name():
     registry = Registry()
     registry.register(StubTool("case_sensitive"))
 
@@ -92,15 +116,31 @@ def test_lookup_preserves_case_of_operation_names():
         registry.get("CASE_SENSITIVE")
 
 
-@pytest.mark.parametrize("name", ["", " ", "\t", None, 42])
-def test_invalid_name_is_rejected_without_registering_a_tool(name):
+@pytest.mark.parametrize(
+    "name",
+    ["", " ", "\t", None, 42],
+    ids=["empty", "spaces", "tab", "none", "integer"],
+)
+def test_registry_register_with_invalid_name_preserves_registry(name):
+    # Arrange
     registry = Registry()
+    existing = StubTool("existing")
+    invalid = StubTool(name)
+    registry.register(existing)
 
+    # Act
     with pytest.raises(ValueError, match="non-empty string"):
-        registry.register(StubTool(name))
+        registry.register(invalid)
+
+    # Assert
+    assert registry.get("existing") is existing
+    assert invalid.calls == []
+
+    with pytest.raises(UnknownOperationError):
+        registry.get(name)
 
 
-def test_tool_without_callable_execute_is_rejected():
+def test_registry_register_without_callable_execute_rejects_tool():
     class InvalidTool:
         name = "invalid"
         execute = None
@@ -113,7 +153,7 @@ def test_tool_without_callable_execute_is_rejected():
         registry.get("invalid")
 
 
-def test_profile_returns_instances_in_configured_order_without_executing_them():
+def test_registry_get_profile_with_registered_tools_preserves_order():
     registry = Registry()
     files = StubTool("required_files")
     sections = StubTool("readme_sections")
@@ -134,18 +174,25 @@ def test_profile_returns_instances_in_configured_order_without_executing_them():
     assert files.calls == sections.calls == []
 
 
-def test_unknown_profile_raises_unknown_operation_even_when_a_tool_has_that_name():
+def test_registry_lookup_with_unknown_profile_raises_unknown_operation():
+    # Arrange
     registry = Registry()
-    registry.register(StubTool("basic"))
+    tool = StubTool("basic")
+    registry.register(tool)
 
+    # Act
     with pytest.raises(UnknownOperationError) as caught:
         registry.get_tools_for_profile("basic")
 
+    # Assert
     assert caught.value.code == "unknown_operation"
     assert caught.value.operation == "basic"
+    assert caught.value.details == {"operation": "basic"}
+    assert registry.get("basic") is tool
+    assert tool.calls == []
 
 
-def test_get_does_not_treat_a_profile_name_as_a_tool_name():
+def test_registry_get_with_profile_name_rejects_lookup():
     registry = Registry()
     registry.register(StubTool("sample"))
     registry.register_profile("profile", [("sample", {})])
@@ -154,7 +201,7 @@ def test_get_does_not_treat_a_profile_name_as_a_tool_name():
         registry.get("profile")
 
 
-def test_profile_configuration_and_returned_list_cannot_change_registry():
+def test_registry_profile_when_external_data_changes_preserves_configuration():
     registry = Registry()
     tool = StubTool("sample")
     registry.register(tool)
@@ -173,7 +220,7 @@ def test_profile_configuration_and_returned_list_cannot_change_registry():
     ]
 
 
-def test_unknown_tool_prevents_partial_profile_registration():
+def test_registry_register_profile_with_unknown_tool_is_atomic():
     registry = Registry()
     tool = StubTool("sample")
     registry.register(tool)
@@ -188,7 +235,7 @@ def test_unknown_tool_prevents_partial_profile_registration():
     assert registry.get_tools_for_profile("profile") == [(tool, {})]
 
 
-def test_copy_failure_on_second_entry_does_not_register_a_partial_profile():
+def test_registry_register_profile_when_copy_fails_is_atomic():
     copied_values = []
 
     class CopyProbe:
@@ -231,7 +278,7 @@ def test_copy_failure_on_second_entry_does_not_register_a_partial_profile():
     ]
 
 
-def test_duplicate_profile_does_not_replace_its_tools():
+def test_registry_register_profile_with_duplicate_name_preserves_configuration():
     registry = Registry()
     first = StubTool("first")
     second = StubTool("second")
@@ -247,39 +294,120 @@ def test_duplicate_profile_does_not_replace_its_tools():
 
 @pytest.mark.parametrize(
     "entries",
-    [[], [("sample", {}), ("sample", {})], [("", {})], [(None, {})]],
+    [
+        [],
+        [("sample", {}), ("sample", {})],
+        [("", {})],
+        [(None, {})],
+        [(" ", {})],
+        [(42, {})],
+        [("sample", {}), ("", {})],
+    ],
+    ids=[
+        "empty_profile",
+        "duplicate_tool",
+        "empty_tool_name",
+        "none_tool_name",
+        "whitespace_tool_name",
+        "integer_tool_name",
+        "invalid_second_tool",
+    ],
 )
-def test_invalid_profile_selection_is_rejected(entries):
+def test_registry_register_profile_with_invalid_selection_rejects_profile(entries):
+    # Arrange
     registry = Registry()
-    registry.register(StubTool("sample"))
+    tool = StubTool("sample")
+    registry.register(tool)
 
+    # Act
     with pytest.raises(ValueError):
         registry.register_profile("profile", entries)
+
+    # Assert
     with pytest.raises(UnknownOperationError):
         registry.get_tools_for_profile("profile")
+
+    assert registry.get("sample") is tool
+    assert tool.calls == []
 
 
 @pytest.mark.parametrize(
     "entries",
-    ["sample", None, {"sample"}, ["sample"], [("sample",)], [("sample", [])], [("sample", {1: "value"})]],
+    [
+        "sample",
+        None,
+        {"sample"},
+        ["sample"],
+        [("sample",)],
+        [("sample", [])],
+        [("sample", {1: "value"})],
+        [("sample", {}), ("second", [])],
+        [("sample", {}), ("second", {1: "value"})],
+    ],
+    ids=[
+        "string",
+        "none",
+        "unordered_set",
+        "invalid_entry",
+        "incomplete_tuple",
+        "non_mapping_params",
+        "non_string_key",
+        "invalid_second_params",
+        "invalid_second_key",
+    ],
 )
-def test_malformed_profile_configuration_is_rejected(entries):
+def test_registry_register_profile_with_malformed_entries_is_atomic(entries):
+    # Arrange
     registry = Registry()
+    sample = StubTool("sample")
+    second = StubTool("second")
 
+    registry.register(sample)
+    registry.register(second)
+    registry.register_profile("existing", [("sample", {"value": 1})])
+
+    # Act
     with pytest.raises(TypeError):
         registry.register_profile("profile", entries)
 
+    # Assert
+    with pytest.raises(UnknownOperationError):
+        registry.get_tools_for_profile("profile")
 
-@pytest.mark.parametrize("name", ["", " ", None])
-def test_profile_name_must_be_a_non_empty_string(name):
+    assert registry.get_tools_for_profile("existing") == [
+        (sample, {"value": 1}),
+    ]
+    assert registry.get("sample") is sample
+    assert registry.get("second") is second
+    assert sample.calls == second.calls == []
+
+
+@pytest.mark.parametrize(
+    "name",
+    ["", " ", "\t\n", None, 42],
+    ids=["empty", "spaces", "whitespace", "none", "integer"],
+)
+def test_registry_register_profile_with_invalid_name_preserves_registry(name):
+    # Arrange
     registry = Registry()
-    registry.register(StubTool("sample"))
+    tool = StubTool("sample")
+    registry.register(tool)
+    registry.register_profile("existing", [("sample", {})])
 
+    # Act
     with pytest.raises(ValueError, match="Profile name"):
         registry.register_profile(name, [("sample", {})])
 
+    # Assert
+    with pytest.raises(UnknownOperationError):
+        registry.get_tools_for_profile(name)
 
-def test_profile_configuration_is_specific_to_each_registry():
+    assert registry.get_tools_for_profile("existing") == [(tool, {})]
+    assert registry.get("sample") is tool
+    assert tool.calls == []
+
+
+def test_registry_get_profile_from_separate_registry_rejects_lookup():
     first = Registry()
     second = Registry()
     first.register(StubTool("sample"))
@@ -289,7 +417,7 @@ def test_profile_configuration_is_specific_to_each_registry():
         second.get_tools_for_profile("basic")
 
 
-def test_different_profiles_can_configure_the_same_tool_independently():
+def test_registry_get_profiles_with_shared_tool_preserves_independent_parameters():
     registry = Registry()
     tool = StubTool("sample")
     registry.register(tool)
@@ -305,7 +433,7 @@ def test_different_profiles_can_configure_the_same_tool_independently():
     assert registry.get_tools_for_profile("first")[0][1] == {"paths": ["A"]}
 
 
-def test_invalid_tool_parameters_are_left_for_the_tool_to_validate():
+def test_registry_register_profile_with_tool_specific_params_defers_validation():
     registry = Registry()
     tool = StubTool("sample")
     registry.register(tool)
