@@ -374,28 +374,52 @@ def test_job_transition_when_allowed_updates_state_and_data(
 
 
 @pytest.mark.parametrize(
-    "source, target",
+    "source, target, failed_after_start",
     [
-        (JobState.CREATED, JobState.CREATED),
-        (JobState.CREATED, JobState.DONE),
-        (JobState.RUNNING, JobState.CREATED),
-        (JobState.RUNNING, JobState.RUNNING),
-        (JobState.DONE, JobState.CREATED),
-        (JobState.DONE, JobState.RUNNING),
-        (JobState.DONE, JobState.DONE),
-        (JobState.DONE, JobState.FAILED),
-        (JobState.FAILED, JobState.CREATED),
-        (JobState.FAILED, JobState.RUNNING),
-        (JobState.FAILED, JobState.DONE),
-        (JobState.FAILED, JobState.FAILED),
+        (JobState.CREATED, JobState.CREATED, False),
+        (JobState.CREATED, JobState.DONE, False),
+        (JobState.RUNNING, JobState.CREATED, False),
+        (JobState.RUNNING, JobState.RUNNING, False),
+        (JobState.DONE, JobState.CREATED, False),
+        (JobState.DONE, JobState.RUNNING, False),
+        (JobState.DONE, JobState.DONE, False),
+        (JobState.DONE, JobState.FAILED, False),
+        (JobState.FAILED, JobState.CREATED, False),
+        (JobState.FAILED, JobState.RUNNING, False),
+        (JobState.FAILED, JobState.DONE, False),
+        (JobState.FAILED, JobState.FAILED, False),
+        pytest.param(
+            JobState.FAILED, JobState.CREATED, True,
+            id="failed_after_start_to_created",
+        ),
+        pytest.param(
+            JobState.FAILED, JobState.RUNNING, True,
+            id="failed_after_start_to_running",
+        ),
+        pytest.param(
+            JobState.FAILED, JobState.DONE, True,
+            id="failed_after_start_to_done",
+        ),
+        pytest.param(
+            JobState.FAILED, JobState.FAILED, True,
+            id="failed_after_start_to_failed",
+        ),
     ],
 )
-
 def test_job_transition_when_forbidden_preserves_state_and_data(
-        source, target,
+    source, target, failed_after_start,
 ):
     # Arrange
-    job = make_job_in_state(source)
+    if failed_after_start:
+        job = make_job_in_state(JobState.RUNNING)
+        job.fail({
+            "code": "tool_execution_failed",
+            "message": "Tool failed",
+        })
+        assert job.commit_sha == "commit-123"
+    else:
+        job = make_job_in_state(source)
+
     assert job.state is source
     before = (
         job.state,
@@ -481,3 +505,26 @@ def test_job_start_when_concurrent_accepts_only_one_attempt():
     assert outcomes.count("accepted") == 1
     assert outcomes.count("rejected") == 7
     assert job.state is JobState.RUNNING
+
+
+def test_invalid_state_transition_when_source_details_change_preserves_details():
+    # Arrange
+    details = {
+        "current_state": "done",
+        "requested_state": "running",
+    }
+    error = InvalidStateTransition(
+        "transition done -> running is not allowed",
+        details=details,
+    )
+
+    # Act
+    details["current_state"] = "failed"
+    details["requested_state"] = "created"
+    details["extra"] = "unexpected"
+
+    # Assert
+    assert error.details == {
+        "current_state": "done",
+        "requested_state": "running",
+    }
