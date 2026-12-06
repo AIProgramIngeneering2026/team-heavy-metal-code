@@ -14,3 +14,9 @@ __pycache__/
 .env
 .env.*
 !.env.example
+
+# Coverage reports
+.coverage
+.coverage.*
+coverage.xml
+htmlcov/
