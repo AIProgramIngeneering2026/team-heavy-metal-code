@@ -6,8 +6,13 @@ from collections import Counter
 
 import httpx
 import pytest
+import sqlalchemy as sa
 from fastapi.testclient import TestClient
 
+from api.app import create_app
+from application.job_service import RepositoryJobService
+from service.db_models import jobs
+from service.postgres_repository import PostgresJobRepository
 from service.runtime import create_runtime_app
 
 
@@ -61,7 +66,10 @@ def test_runtime_create_complete_and_restart(migrated_db):
     with TestClient(app) as client:
         created = client.post("/jobs", json=BODY, headers=HEADERS)
         assert created.status_code == 202
-        job_id = created.json()["id"]
+        reference = created.json()
+        assert reference["status"] == "created"
+        job_id = reference["id"]
+        assert reference["status_url"] == f"/jobs/{job_id}"
 
         deadline = time.monotonic() + 10
         while True:
@@ -75,6 +83,8 @@ def test_runtime_create_complete_and_restart(migrated_db):
             time.sleep(0.05)
 
         assert completed["status"] == "done", completed
+        assert completed["report"]["job_id"] == job_id
+        assert completed["report"]["repository_url"] == URL
         assert completed["report"]["commit_sha"] == SHA
         assert completed["report"]["requirements_met"] is True
         assert len(completed["report"]["checks"]) == 5
@@ -91,11 +101,67 @@ def test_runtime_create_complete_and_restart(migrated_db):
 
         replay = client.post("/jobs", json=BODY, headers=HEADERS)
         assert replay.status_code == 200
-        assert replay.json()["id"] == job_id
-        assert replay.json()["status"] == "done"
+        assert replay.json() == {
+            **{field: completed[field] for field in ("id", "status", "created_at", "updated_at")},
+            "status_url": reference["status_url"],
+        }
 
     assert restarted.state.job_service is None
     assert calls == before_restart
+    with engine.connect() as connection:
+        assert connection.execute(sa.select(jobs.c.id)).scalars().all() == [job_id]
+
+
+@pytest.mark.parametrize(
+    ("method", "path", "payload", "status", "code", "field"),
+    [
+        pytest.param(
+            "GET", "/jobs/missing", None, 404, "job_not_found", "job_id",
+            id="missing-job",
+        ),
+        pytest.param(
+            "POST", "/jobs", BODY | {"repository_url": "https://github.com/example/other"},
+            409, "idempotency_key_conflict", "Idempotency-Key", id="idempotency-conflict",
+        ),
+        pytest.param(
+            "POST", "/jobs", BODY | {"profile": "unsupported"},
+            422, "validation_error", "profile", id="invalid-profile",
+        ),
+    ],
+)
+def test_api_returns_uniform_errors_with_postgres(
+    migrated_db, method, path, payload, status, code, field,
+):
+    _, engine = migrated_db
+    service = RepositoryJobService(PostgresJobRepository(engine))
+    app = create_app(service)
+    with TestClient(app) as client:
+        created = client.post("/jobs", json=BODY, headers=HEADERS)
+        assert created.status_code == 202
+        job_id = created.json()["id"]
+
+        response = client.request(method, path, json=payload, headers=HEADERS)
+
+        assert response.status_code == status
+        assert response.headers["content-type"] == "application/json"
+        body = response.json()
+        assert set(body) == {"error"}
+        error = body["error"]
+        assert set(error) == {"code", "message", "details"}
+        assert error["code"] == code
+        assert isinstance(error["message"], str) and error["message"]
+        assert len(error["details"]) == 1
+        detail, = error["details"]
+        assert set(detail) == {"field", "issue"}
+        assert detail["field"] == field
+        assert isinstance(detail["issue"], str) and detail["issue"]
+
+        replay = client.post("/jobs", json=BODY, headers=HEADERS)
+        assert replay.status_code == 200
+        assert replay.json() == created.json()
+
+    with engine.connect() as connection:
+        assert connection.execute(sa.select(jobs.c.id)).scalars().all() == [job_id]
 
 
 def test_runtime_requires_database_url(monkeypatch):
