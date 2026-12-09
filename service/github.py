@@ -1,6 +1,8 @@
 import base64
 import binascii
 import re
+from collections.abc import Callable, Mapping
+from typing import Protocol
 
 import httpx
 
@@ -9,6 +11,8 @@ from core.tool_contract import RepositorySnapshot
 
 REPOSITORY_URL = re.compile(r"https://github.com/([A-Za-z0-9-]+)/([A-Za-z0-9_.-]+)/?")
 SHA = re.compile(r"[0-9a-f]{40}")
+GITHUB_API_URL = "https://api.github.com"
+JSON_MEDIA_TYPES = frozenset({"application/json", "application/vnd.github+json"})
 MESSAGES = {
     "repository_not_found": "Repository or commit was not found on GitHub.",
     "github_access_denied": "GitHub API denied access.",
@@ -27,13 +31,37 @@ class GitHubError(SnapshotSourceError):
         super().__init__(code, MESSAGES[code])
 
 
-class GitHub:
-    def __init__(self, client: httpx.Client):
-        self.client = client
+class HttpGet(Protocol):
+    def __call__(
+        self, url: str, *, params: Mapping[str, str | int]
+    ) -> httpx.Response: ...
 
-    def _get(self, path: str, **params):
+
+class GitHub:
+    def __init__(
+        self,
+        client: httpx.Client,
+        *,
+        base_url: str = GITHUB_API_URL,
+        validate_metadata: Callable[[object], None] | None = None,
+        resolve_get_factory: Callable[[httpx.Client], HttpGet] | None = None,
+    ):
+        """Configure the API endpoint and optional policies for resolve().
+
+        The metadata validator raises ValueError for invalid content. The GET
+        factory is called once per resolve(), so its callable can share a
+        deadline across both requests and signal failure with httpx.RequestError.
+        The callable returns the final HTTP response for the adapter to check.
+        """
+        self.client = client
+        self.base_url = base_url.rstrip("/")
+        self._validate_metadata = validate_metadata
+        self._resolve_get_factory = resolve_get_factory
+
+    def _get(self, path: str, *, get: HttpGet | None = None, **params: str | int):
+        send = self.client.get if get is None else get
         try:
-            response = self.client.get(f"https://api.github.com/{path}", params=params)
+            response = send(f"{self.base_url}/{path}", params=params)
         except httpx.RequestError as exc:
             raise GitHubError("github_unavailable") from exc
 
@@ -52,6 +80,10 @@ class GitHub:
             raise GitHubError("github_access_denied")
         if status != 200:
             raise GitHubError("github_unavailable")
+        content_type = response.headers.get("content-type", "")
+        media_type = content_type.partition(";")[0].strip().lower()
+        if media_type not in JSON_MEDIA_TYPES:
+            raise GitHubError("github_unavailable")
         try:
             return response.json()
         except ValueError as exc:
@@ -63,10 +95,18 @@ class GitHub:
             raise ValueError("Invalid GitHub repository URL")
         repo = f"repos/{match[1]}/{match[2]}"
         try:
-            metadata = self._get(repo)
+            get = (
+                self._resolve_get_factory(self.client)
+                if self._resolve_get_factory is not None else None
+            )
+            metadata = self._get(repo, get=get)
+            if self._validate_metadata is not None:
+                self._validate_metadata(metadata)
             if metadata["private"]:
                 raise GitHubError("github_access_denied")
-            commits = self._get(f"{repo}/commits", sha=metadata["default_branch"], per_page=1)
+            commits = self._get(
+                f"{repo}/commits", get=get, sha=metadata["default_branch"], per_page=1
+            )
             sha = commits[0]["sha"]
             tree_sha = commits[0]["commit"]["tree"]["sha"]
             if not SHA.fullmatch(sha) or not SHA.fullmatch(tree_sha):
