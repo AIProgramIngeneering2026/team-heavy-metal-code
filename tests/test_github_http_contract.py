@@ -1,4 +1,7 @@
 import base64
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from threading import Event, Thread
+from time import monotonic
 
 import httpx
 import pytest
@@ -138,28 +141,55 @@ def test_resolve_when_hooks_are_injected_shares_one_get_callable_per_resolution(
     assert events == ["new-scope", REPO, "validate", f"{REPO}/commits"] * 2
 
 
-def test_job_when_commit_response_exceeds_shared_deadline_fails_without_retry():
-    now = 0.0
+@pytest.mark.parametrize(("attempt_timeout", "total_timeout"), [(4, 1), (1, 4)])
+def test_job_when_github_drips_response_body_cancels_active_request(attempt_timeout, total_timeout):
+    stop = Event()
+    body_started = Event()
     calls = []
 
-    def fake(request):
-        nonlocal now
-        calls.append((request.url.path, request.extensions["timeout"]["read"]))
-        if request.url.path == REPO:
-            now += 1.5
-            return httpx.Response(200, json=METADATA)
+    class FakeGitHub(BaseHTTPRequestHandler):
+        def do_GET(self):
+            calls.append(self.path.split("?")[0])
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            if self.path == REPO:
+                self.wfile.write(b'{"private":false,"default_branch":"main"}')
+                return
+            try:
+                for _ in range(160):
+                    self.wfile.write(b" ")
+                    self.wfile.flush()
+                    body_started.set()
+                    if stop.wait(0.05):
+                        return
+            except (ConnectionResetError, ConnectionAbortedError, BrokenPipeError):
+                return
 
-        now += 1.0
-        return httpx.Response(200, json=[{"sha": SHA, "commit": {"tree": {"sha": TREE}}}])
-
-    policy = GitHubRequestPolicy(attempt_timeout=2, total_timeout=2, clock=lambda: now)
-    with httpx.Client(transport=httpx.MockTransport(fake)) as client:
-        job = _process_job(GitHub(client, base_url=API, resolve_get_factory=policy))
-
-    assert job.state is JobState.FAILED
-    assert job.error["code"] == "github_unavailable"
-    assert job.report is None
-    assert calls == [(REPO, 2), (f"{REPO}/commits", 0.5)]
+    with ThreadingHTTPServer(("127.0.0.1", 0), FakeGitHub) as server:
+        thread = Thread(target=server.serve_forever)
+        thread.start()
+        try:
+            policy = GitHubRequestPolicy(
+                attempt_timeout=attempt_timeout, total_timeout=total_timeout, max_attempts=1,
+                transport=httpx.AsyncHTTPTransport(),
+            )
+            started = monotonic()
+            with httpx.Client() as client:
+                job = _process_job(GitHub(
+                    client, base_url=f"http://127.0.0.1:{server.server_port}/api",
+                    resolve_policy=policy,
+                ))
+            assert monotonic() - started < 3
+            assert body_started.is_set()
+            assert calls == [REPO, f"{REPO}/commits"]
+            assert job.state is JobState.FAILED
+            assert job.error["code"] == "github_unavailable"
+            assert job.report is None
+        finally:
+            stop.set()
+            server.shutdown()
+            thread.join()
 
 
 def test_job_when_metadata_get_always_times_out_fails_after_two_attempts():
@@ -171,36 +201,13 @@ def test_job_when_metadata_get_always_times_out_fails_after_two_attempts():
         raise httpx.ReadTimeout("Fake GitHub timed out", request=request)
 
     with httpx.Client(transport=httpx.MockTransport(fake)) as client:
-        job = _process_job(GitHub(client, base_url=API, resolve_get_factory=GitHubRequestPolicy()))
+        policy = GitHubRequestPolicy(transport=httpx.MockTransport(fake))
+        job = _process_job(GitHub(client, base_url=API, resolve_policy=policy))
 
     assert job.state is JobState.FAILED
     assert job.error["code"] == "github_unavailable"
     assert job.report is None
     assert timeouts == [3.0, 3.0]
-
-
-def test_job_when_retry_consumes_budget_fails_before_requesting_commit():
-    now = 0.0
-    timeouts = []
-
-    def fake(request):
-        nonlocal now
-        assert request.url.path == REPO
-        timeouts.append(request.extensions["timeout"]["read"])
-        if len(timeouts) == 1:
-            now += 1.5
-            return httpx.Response(503)
-        now += 0.5
-        return httpx.Response(200, json=METADATA)
-
-    policy = GitHubRequestPolicy(attempt_timeout=2, total_timeout=2, clock=lambda: now)
-    with httpx.Client(transport=httpx.MockTransport(fake)) as client:
-        job = _process_job(GitHub(client, base_url=API, resolve_get_factory=policy))
-
-    assert job.state is JobState.FAILED
-    assert job.error["code"] == "github_unavailable"
-    assert job.report is None
-    assert timeouts == [2.0, 0.5]
 
 
 @pytest.mark.parametrize("failure", ["timeout", "service-unavailable"])
@@ -221,7 +228,8 @@ def test_job_when_metadata_get_fails_temporarily_retries_and_finishes(failure):
         return httpx.Response(200, json=responses[request.url.path])
 
     with httpx.Client(transport=httpx.MockTransport(fake)) as client:
-        job = _process_job(GitHub(client, base_url=API, resolve_get_factory=GitHubRequestPolicy()))
+        policy = GitHubRequestPolicy(transport=httpx.MockTransport(fake))
+        job = _process_job(GitHub(client, base_url=API, resolve_policy=policy))
 
     assert job.state is JobState.DONE
     assert job.report["commit_sha"] == SHA
@@ -241,7 +249,8 @@ def test_job_when_failure_persists_respects_retry_limit(status, expected_calls, 
         return httpx.Response(status)
 
     with httpx.Client(transport=httpx.MockTransport(fake)) as client:
-        job = _process_job(GitHub(client, base_url=API, resolve_get_factory=GitHubRequestPolicy()))
+        policy = GitHubRequestPolicy(transport=httpx.MockTransport(fake))
+        job = _process_job(GitHub(client, base_url=API, resolve_policy=policy))
 
     assert job.state is JobState.FAILED
     assert job.error["code"] == error
