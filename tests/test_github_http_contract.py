@@ -1,3 +1,4 @@
+import asyncio
 import base64
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from threading import Event, Thread
@@ -190,6 +191,36 @@ def test_job_when_github_drips_response_body_cancels_active_request(attempt_time
             stop.set()
             server.shutdown()
             thread.join()
+
+
+def test_job_when_two_resolve_requests_exceed_shared_budget_fails():
+    calls = []
+    completed = []
+    responses = {
+        REPO: METADATA,
+        f"{REPO}/commits": [{"sha": SHA, "commit": {"tree": {"sha": TREE}}}],
+    }
+
+    async def fake(request):
+        path = request.url.path
+        calls.append(path)
+        await asyncio.sleep(0.4)
+        completed.append(path)
+        return httpx.Response(200, json=responses[path])
+
+    policy = GitHubRequestPolicy(
+        attempt_timeout=1.5, total_timeout=0.65, transport=httpx.MockTransport(fake),
+    )
+    with httpx.Client(transport=httpx.MockTransport(
+        lambda request: httpx.Response(200, json={"truncated": False, "tree": []}),
+    )) as client:
+        job = _process_job(GitHub(client, base_url=API, resolve_policy=policy))
+
+    assert calls == [REPO, f"{REPO}/commits"]
+    assert completed == [REPO]
+    assert job.state is JobState.FAILED
+    assert job.error["code"] == "github_unavailable"
+    assert job.report is None
 
 
 def test_job_when_metadata_get_always_times_out_fails_after_two_attempts():
