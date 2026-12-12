@@ -1,7 +1,7 @@
 import base64
 import binascii
 import re
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Generator, Mapping
 from typing import Protocol
 
 import httpx
@@ -37,6 +37,9 @@ class HttpGet(Protocol):
     ) -> httpx.Response: ...
 
 
+Resolution = Generator[tuple[str, dict[str, str | int]], httpx.Response, tuple[str, str, str]]
+
+
 class GitHub:
     def __init__(
         self,
@@ -45,6 +48,7 @@ class GitHub:
         base_url: str = GITHUB_API_URL,
         validate_metadata: Callable[[object], None] | None = None,
         resolve_get_factory: Callable[[httpx.Client], HttpGet] | None = None,
+        resolve_policy: Callable[[Resolution], tuple[str, str, str]] | None = None,
     ):
         """Configure the API endpoint and optional policies for resolve().
 
@@ -57,14 +61,23 @@ class GitHub:
         self.base_url = base_url.rstrip("/")
         self._validate_metadata = validate_metadata
         self._resolve_get_factory = resolve_get_factory
+        self._resolve_policy = resolve_policy
+        if resolve_get_factory is not None and resolve_policy is not None:
+            raise ValueError("Configure only one GitHub resolution policy")
 
     def _get(self, path: str, *, get: HttpGet | None = None, **params: str | int):
         send = self.client.get if get is None else get
+        return self._decode_response(self._send(send, f"{self.base_url}/{path}", params))
+
+    @staticmethod
+    def _send(get: HttpGet, url: str, params: Mapping[str, str | int]) -> httpx.Response:
         try:
-            response = send(f"{self.base_url}/{path}", params=params)
+            return get(url, params=params)
         except httpx.RequestError as exc:
             raise GitHubError("github_unavailable") from exc
 
+    @staticmethod
+    def _decode_response(response: httpx.Response):
         status = response.status_code
         if status == 404:
             raise GitHubError("repository_not_found")
@@ -95,24 +108,42 @@ class GitHub:
             raise ValueError("Invalid GitHub repository URL")
         repo = f"repos/{match[1]}/{match[2]}"
         try:
-            get = (
-                self._resolve_get_factory(self.client)
-                if self._resolve_get_factory is not None else None
-            )
-            metadata = self._get(repo, get=get)
-            if self._validate_metadata is not None:
-                self._validate_metadata(metadata)
-            if metadata["private"]:
-                raise GitHubError("github_access_denied")
-            commits = self._get(
-                f"{repo}/commits", get=get, sha=metadata["default_branch"], per_page=1
-            )
-            sha = commits[0]["sha"]
-            tree_sha = commits[0]["commit"]["tree"]["sha"]
-            if not SHA.fullmatch(sha) or not SHA.fullmatch(tree_sha):
-                raise ValueError("Invalid SHA")
-        except (KeyError, IndexError, TypeError, ValueError) as exc:
+            with_resolution = self._resolution(repo)
+            try:
+                if self._resolve_policy is not None:
+                    return self._resolve_policy(with_resolution)
+                return self._resolve_sync(with_resolution)
+            finally:
+                with_resolution.close()
+        except (httpx.RequestError, TimeoutError, KeyError, IndexError, TypeError, ValueError) as exc:
             raise GitHubError("github_unavailable") from exc
+
+    def _resolve_sync(self, resolution: Resolution) -> tuple[str, str, str]:
+        get = (
+            self._resolve_get_factory(self.client)
+            if self._resolve_get_factory is not None else self.client.get
+        )
+        try:
+            url, params = next(resolution)
+            while True:
+                url, params = resolution.send(self._send(get, url, params))
+        except StopIteration as result:
+            return result.value
+
+    def _resolution(self, repo: str) -> Resolution:
+        repo_url = f"{self.base_url}/{repo}"
+        metadata = self._decode_response((yield repo_url, {}))
+        if self._validate_metadata is not None:
+            self._validate_metadata(metadata)
+        if metadata["private"]:
+            raise GitHubError("github_access_denied")
+        commits = self._decode_response((yield f"{repo_url}/commits", {
+            "sha": metadata["default_branch"], "per_page": 1,
+        }))
+        sha = commits[0]["sha"]
+        tree_sha = commits[0]["commit"]["tree"]["sha"]
+        if not SHA.fullmatch(sha) or not SHA.fullmatch(tree_sha):
+            raise ValueError("Invalid SHA")
         return repo, sha, tree_sha
 
     def snapshot(self, url: str, repo: str, sha: str, tree_sha: str) -> RepositorySnapshot:
