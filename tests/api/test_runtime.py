@@ -70,7 +70,6 @@ def test_runtime_create_complete_and_restart(migrated_db):
             github_policy_transport=AsyncFakeGitHubTransport(github),
         )
 
-
     app = new_app()
     with TestClient(app) as client:
         created = client.post("/jobs", json=BODY, headers=HEADERS)
@@ -103,6 +102,7 @@ def test_runtime_create_complete_and_restart(migrated_db):
     before_restart = calls.copy()
 
     restarted = new_app()
+    with TestClient(restarted) as client:
     with TestClient(restarted) as client:
         stored = client.get(f"/jobs/{job_id}")
         assert stored.status_code == 200
@@ -182,16 +182,79 @@ def test_runtime_requires_database_url(monkeypatch):
 def test_runtime_fails_when_github_metadata_is_invalid(migrated_db):
     _, engine = migrated_db
     calls = Counter()
+    readme = (
+    "# Описание проекта\n\nExample\n\n"
+    "## Запуск\n\nRun\n\n"
+    "## Тестирование\n\nTest\n"
+    )
 
-    def github(request):
-        calls[request.url.path] += 1
-        if request.url.path == REPO:
-            return httpx.Response(
-                200,
-                json={"private": False},
-                request=request,
-            )
-        raise AssertionError(f"Unexpected GitHub request: {request.url.path}")
+
+def github(request):
+    path = request.url.path
+    calls[path] += 1
+
+    if path == REPO:
+        return httpx.Response(
+            200,
+            json={
+                "private": 0,
+                "default_branch": "main",
+            },
+            request=request,
+        )
+
+    if path == f"{REPO}/commits":
+        return httpx.Response(
+            200,
+            json=[
+                {
+                    "sha": SHA,
+                    "commit": {
+                        "tree": {"sha": TREE_SHA}
+                    },
+                }
+            ],
+            request=request,
+        )
+
+    if path == f"{REPO}/git/trees/{TREE_SHA}":
+        return httpx.Response(
+            200,
+            json={
+                "truncated": False,
+                "tree": [
+                    {
+                        "path": "README.md",
+                        "type": "blob",
+                        "mode": "100644",
+                        "sha": BLOB_SHA,
+                    },
+                    {
+                        "path": "CONTRIBUTING.md",
+                        "type": "blob",
+                        "mode": "100644",
+                    },
+                ],
+            },
+            request=request,
+        )
+
+    if path == f"{REPO}/git/blobs/{BLOB_SHA}":
+        return httpx.Response(
+            200,
+            json={
+                "encoding": "base64",
+                "content": base64.b64encode(
+                    readme.encode("utf-8")
+                ).decode("ascii"),
+            },
+            request=request,
+        )
+
+    raise AssertionError(
+        f"Unexpected GitHub request: {path}"
+    )
+
 
     app = create_runtime_app(
         engine.url,
@@ -219,8 +282,8 @@ def test_runtime_fails_when_github_metadata_is_invalid(migrated_db):
             time.sleep(0.05)
 
         assert result["status"] == "failed"
-        assert result["error"]["code"] == "github_unavailable"
-        assert result["report"] is None
+        assert result["failure"]["code"] == "github_unavailable"
+        assert "report" not in result
 
     assert calls == Counter({REPO: 1})
 

@@ -32,6 +32,7 @@ heavy_metal_code.egg-info/top_level.txt
 service/__init__.py
 service/db_models.py
 service/github.py
+service/github_metadata.py
 service/github_request_policy.py
 service/memory_repository.py
 service/postgres_repository.py
@@ -39,6 +40,7 @@ service/runtime.py
 tests/test_dispatcher.py
 tests/test_github_adapter.py
 tests/test_github_http_contract.py
+tests/test_github_metadata.py
 tests/test_job.py
 tests/test_job_service.py
 tests/test_job_snapshot.py

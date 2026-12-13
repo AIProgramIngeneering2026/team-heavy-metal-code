@@ -16,7 +16,8 @@ from core.profiles import register_basic_profile
 from core.readme_sections import ReadmeSectionsTool
 from core.registry import Registry
 from core.required_files import RequiredFilesTool
-from service.github import GitHub, validate_github_metadata
+from service.github import GitHub
+from service.github_metadata import validate_metadata
 from service.github_request_policy import GitHubRequestPolicy
 from service.postgres_repository import PostgresJobRepository
 
@@ -47,9 +48,11 @@ def create_runtime_app(
             )
             repository = PostgresJobRepository(engine)
             source = GitHub(
-            client,
-            validate_metadata=validate_github_metadata,
-            resolve_policy=GitHubRequestPolicy(transport=github_policy_transport),
+                client,
+                validate_metadata=validate_metadata,
+                resolve_policy=GitHubRequestPolicy(
+                    transport=github_policy_transport,
+                ),
             )
 
 
