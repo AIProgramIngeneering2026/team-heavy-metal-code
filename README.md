@@ -122,6 +122,20 @@ python -m pytest -q --ignore=tests/test_migrations.py --ignore-glob="tests/test_
 
 Конфигурация встроенного профиля `basic` находится в `core/profiles.py`. Registry возвращает пары `(tool, params)`; Dispatcher передаёт параметры через `ToolCall`, без знания конкретных файлов и разделов README.
 
+### Проверки GitHub-адаптера с fake
+
+Тесты `tests/test_github_adapter.py` и `tests/test_github_http_contract.py`
+проверяют взаимодействие с GitHub API через управляемые fake-ответы.
+Проверяются успешная обработка репозитория, ошибки API, неверные ответы,
+таймауты и повторные запросы.
+
+Тесты не обращаются к настоящему GitHub и не требуют GitHub-токена.
+Для запуска этих проверок из корня репозитория выполните:
+
+```bash
+python -m pytest -q tests/test_github_adapter.py tests/test_github_http_contract.py
+```
+
 ### Покрытие кода
 
 Для измерения покрытия используется coverage.py через pytest-cov,
