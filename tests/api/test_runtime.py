@@ -40,28 +40,41 @@ def test_runtime_create_complete_and_restart(migrated_db):
         "## Тестирование\n\nTest\n"
     )
 
-    def github(request):
-        path = request.url.path
-        calls[path] += 1
-        if path == REPO:
-            return httpx.Response(200, json={"private": False, "default_branch": "main"})
-        if path == f"{REPO}/commits":
-            assert request.url.params["sha"] == "main"
-            return httpx.Response(200, json=[
-                {"sha": SHA, "commit": {"tree": {"sha": TREE_SHA}}}
-            ])
-        if path == f"{REPO}/git/trees/{TREE_SHA}":
-            assert request.url.params["recursive"] == "1"
-            return httpx.Response(200, json={"truncated": False, "tree": [
+def github(request):
+    path = request.url.path
+    calls[path] += 1
+
+    if path == REPO:
+        return httpx.Response(
+            200,
+            json={"private": 0, "default_branch": "main"},
+            request=request,
+        )
+
+    if path == f"{REPO}/commits":
+        assert request.url.params["sha"] == "main"
+        return httpx.Response(200, json=[
+            {"sha": SHA, "commit": {"tree": {"sha": TREE_SHA}}}
+        ], request=request)
+
+    if path == f"{REPO}/git/trees/{TREE_SHA}":
+        assert request.url.params["recursive"] == "1"
+        return httpx.Response(200, json={
+            "truncated": False,
+            "tree": [
                 {"path": "README.md", "type": "blob", "mode": "100644", "sha": BLOB_SHA},
                 {"path": "CONTRIBUTING.md", "type": "blob", "mode": "100644"},
-            ]})
-        if path == f"{REPO}/git/blobs/{BLOB_SHA}":
-            return httpx.Response(200, json={
-                "encoding": "base64",
-                "content": base64.b64encode(readme.encode("utf-8")).decode("ascii"),
-            })
-        raise AssertionError(f"Unexpected GitHub request: {path}")
+            ],
+        }, request=request)
+
+    if path == f"{REPO}/git/blobs/{BLOB_SHA}":
+        return httpx.Response(200, json={
+            "encoding": "base64",
+            "content": base64.b64encode(readme.encode("utf-8")).decode("ascii"),
+        }, request=request)
+
+    raise AssertionError(f"Unexpected GitHub request: {path}")
+
 
     def new_app():
         return create_runtime_app(
