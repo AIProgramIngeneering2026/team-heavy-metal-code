@@ -103,7 +103,6 @@ def test_runtime_create_complete_and_restart(migrated_db):
 
     restarted = new_app()
     with TestClient(restarted) as client:
-    with TestClient(restarted) as client:
         stored = client.get(f"/jobs/{job_id}")
         assert stored.status_code == 200
         assert stored.json() == completed
@@ -183,78 +182,33 @@ def test_runtime_fails_when_github_metadata_is_invalid(migrated_db):
     _, engine = migrated_db
     calls = Counter()
     readme = (
-    "# Описание проекта\n\nExample\n\n"
-    "## Запуск\n\nRun\n\n"
-    "## Тестирование\n\nTest\n"
+        "# Описание проекта\n\nExample\n\n"
+        "## Запуск\n\nRun\n\n"
+        "## Тестирование\n\nTest\n"
     )
 
-
-def github(request):
-    path = request.url.path
-    calls[path] += 1
-
-    if path == REPO:
-        return httpx.Response(
-            200,
-            json={
-                "private": 0,
-                "default_branch": "main",
-            },
-            request=request,
-        )
-
-    if path == f"{REPO}/commits":
-        return httpx.Response(
-            200,
-            json=[
-                {
-                    "sha": SHA,
-                    "commit": {
-                        "tree": {"sha": TREE_SHA}
-                    },
-                }
-            ],
-            request=request,
-        )
-
-    if path == f"{REPO}/git/trees/{TREE_SHA}":
-        return httpx.Response(
-            200,
-            json={
-                "truncated": False,
-                "tree": [
-                    {
-                        "path": "README.md",
-                        "type": "blob",
-                        "mode": "100644",
-                        "sha": BLOB_SHA,
-                    },
-                    {
-                        "path": "CONTRIBUTING.md",
-                        "type": "blob",
-                        "mode": "100644",
-                    },
-                ],
-            },
-            request=request,
-        )
-
-    if path == f"{REPO}/git/blobs/{BLOB_SHA}":
-        return httpx.Response(
-            200,
-            json={
+    def github(request):
+        path = request.url.path
+        calls[path] += 1
+        if path == REPO:
+            return httpx.Response(200, json={"private": 0, "default_branch": "main"})
+        if path == f"{REPO}/commits":
+            assert request.url.params["sha"] == "main"
+            return httpx.Response(200, json=[
+                {"sha": SHA, "commit": {"tree": {"sha": TREE_SHA}}}
+            ])
+        if path == f"{REPO}/git/trees/{TREE_SHA}":
+            assert request.url.params["recursive"] == "1"
+            return httpx.Response(200, json={"truncated": False, "tree": [
+                {"path": "README.md", "type": "blob", "mode": "100644", "sha": BLOB_SHA},
+                {"path": "CONTRIBUTING.md", "type": "blob", "mode": "100644"},
+            ]})
+        if path == f"{REPO}/git/blobs/{BLOB_SHA}":
+            return httpx.Response(200, json={
                 "encoding": "base64",
-                "content": base64.b64encode(
-                    readme.encode("utf-8")
-                ).decode("ascii"),
-            },
-            request=request,
-        )
-
-    raise AssertionError(
-        f"Unexpected GitHub request: {path}"
-    )
-
+                "content": base64.b64encode(readme.encode("utf-8")).decode("ascii"),
+            })
+        raise AssertionError(f"Unexpected GitHub request: {path}")
 
     app = create_runtime_app(
         engine.url,
@@ -286,6 +240,7 @@ def github(request):
         assert "report" not in result
 
     assert calls == Counter({REPO: 1})
+
 
 def test_runtime_retries_temporary_github_failure(migrated_db):
     _, engine = migrated_db
