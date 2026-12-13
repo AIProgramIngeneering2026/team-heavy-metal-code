@@ -46,11 +46,7 @@ def create_runtime_app(
                 httpx.Client(timeout=10.0, transport=github_transport)
             )
             repository = PostgresJobRepository(engine)
-            source = GitHub(
-            client,
-            validate_metadata=validate_github_metadata,
-            resolve_policy=GitHubRequestPolicy(transport=github_policy_transport),
-            )
+            source = GitHub(client)
 
 
             registry = Registry()
