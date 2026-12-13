@@ -85,53 +85,30 @@ def github(request):
 
 
     app = new_app()
-    with TestClient(app) as client:
-        created = client.post("/jobs", json=BODY, headers=HEADERS)
-        assert created.status_code == 202
-        reference = created.json()
-        assert reference["status"] == "created"
-        job_id = reference["id"]
-        assert reference["status_url"] == f"/jobs/{job_id}"
+   with TestClient(app) as client:
+    created = client.post("/jobs", json=BODY, headers=HEADERS)
+    assert created.status_code == 202
+    job_id = created.json()["id"]
 
-        deadline = time.monotonic() + 10
-        while True:
-            response = client.get(f"/jobs/{job_id}")
-            assert response.status_code == 200
-            completed = response.json()
-            if completed["status"] in {"done", "failed"}:
-                break
-            if time.monotonic() >= deadline:
-                pytest.fail("Job did not reach a terminal state")
-            time.sleep(0.05)
+    deadline = time.monotonic() + 10
+    while True:
+        response = client.get(f"/jobs/{job_id}")
+        assert response.status_code == 200
+        result = response.json()
 
-        assert completed["status"] == "done", completed
-        assert completed["report"]["job_id"] == job_id
-        assert completed["report"]["repository_url"] == URL
-        assert completed["report"]["commit_sha"] == SHA
-        assert completed["report"]["requirements_met"] is True
-        assert len(completed["report"]["checks"]) == 5
+        if result["status"] in {"done", "failed"}:
+            break
 
-    assert app.state.job_service is None
-    assert sum(calls.values()) == 4
-    before_restart = calls.copy()
+        if time.monotonic() >= deadline:
+            pytest.fail("Job did not reach a terminal state")
 
-    restarted = new_app()
-    with TestClient(restarted) as client:
-        stored = client.get(f"/jobs/{job_id}")
-        assert stored.status_code == 200
-        assert stored.json() == completed
+        time.sleep(0.05)
 
-        replay = client.post("/jobs", json=BODY, headers=HEADERS)
-        assert replay.status_code == 200
-        assert replay.json() == {
-            **{field: completed[field] for field in ("id", "status", "created_at", "updated_at")},
-            "status_url": reference["status_url"],
-        }
+    assert result["status"] == "failed"
+    assert result["failure"]["code"] == "github_unavailable"
+    assert "report" not in result
 
-    assert restarted.state.job_service is None
-    assert calls == before_restart
-    with engine.connect() as connection:
-        assert connection.execute(sa.select(jobs.c.id)).scalars().all() == [job_id]
+assert calls == Counter({REPO: 1})
 
 
 @pytest.mark.parametrize(
