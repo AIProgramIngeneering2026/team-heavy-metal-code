@@ -17,6 +17,8 @@ from core.readme_sections import ReadmeSectionsTool
 from core.registry import Registry
 from core.required_files import RequiredFilesTool
 from service.github import GitHub
+from service.github_metadata import validate_metadata
+from service.github_request_policy import GitHubRequestPolicy
 from service.postgres_repository import PostgresJobRepository
 
 
@@ -24,6 +26,7 @@ def create_runtime_app(
     database_url: str | URL | None = None,
     *,
     github_transport: httpx.BaseTransport | None = None,
+    github_policy_transport: httpx.AsyncBaseTransport | None = None,
 ) -> FastAPI:
     """Wire concrete dependencies; open and close them within lifespan."""
 
@@ -44,7 +47,14 @@ def create_runtime_app(
                 httpx.Client(timeout=10.0, transport=github_transport)
             )
             repository = PostgresJobRepository(engine)
-            source = GitHub(client)
+            source = GitHub(
+                client,
+                validate_metadata=validate_metadata,
+                resolve_policy=GitHubRequestPolicy(
+                    transport=github_policy_transport,
+                ),
+            )
+
 
             registry = Registry()
             registry.register(RequiredFilesTool())

@@ -25,7 +25,6 @@ def repository_match(url: str):
     match = REPOSITORY_URL.fullmatch(url)
     return match if match and match[2] not in {".", ".."} else None
 
-
 class GitHubError(SnapshotSourceError):
     def __init__(self, code: str):
         super().__init__(code, MESSAGES[code])

@@ -23,6 +23,12 @@ BLOB_SHA = "c" * 40
 REPO = "/repos/example/coursework"
 BODY = {"repository_url": URL, "profile": "basic"}
 HEADERS = {"Idempotency-Key": "runtime-integration-key"}
+class AsyncFakeGitHubTransport(httpx.AsyncBaseTransport):
+    def __init__(self, handler):
+        self.handler = handler
+
+    async def handle_async_request(self, request):
+        return self.handler(request)
 
 
 def test_runtime_create_complete_and_restart(migrated_db):
@@ -59,7 +65,9 @@ def test_runtime_create_complete_and_restart(migrated_db):
 
     def new_app():
         return create_runtime_app(
-            engine.url, github_transport=httpx.MockTransport(github)
+            engine.url,
+            github_transport=httpx.MockTransport(github),
+            github_policy_transport=AsyncFakeGitHubTransport(github),
         )
 
     app = new_app()
@@ -169,3 +177,163 @@ def test_runtime_requires_database_url(monkeypatch):
     with pytest.raises(RuntimeError, match="DATABASE_URL"):
         with TestClient(create_runtime_app()):
             pytest.fail("Unconfigured runtime must not start")
+            
+def test_runtime_fails_when_github_metadata_is_invalid(migrated_db):
+    _, engine = migrated_db
+    calls = Counter()
+    readme = (
+        "# Описание проекта\n\nExample\n\n"
+        "## Запуск\n\nRun\n\n"
+        "## Тестирование\n\nTest\n"
+    )
+
+    def github(request):
+        path = request.url.path
+        calls[path] += 1
+        if path == REPO:
+            return httpx.Response(200, json={"private": 0, "default_branch": "main"})
+        if path == f"{REPO}/commits":
+            assert request.url.params["sha"] == "main"
+            return httpx.Response(200, json=[
+                {"sha": SHA, "commit": {"tree": {"sha": TREE_SHA}}}
+            ])
+        if path == f"{REPO}/git/trees/{TREE_SHA}":
+            assert request.url.params["recursive"] == "1"
+            return httpx.Response(200, json={"truncated": False, "tree": [
+                {"path": "README.md", "type": "blob", "mode": "100644", "sha": BLOB_SHA},
+                {"path": "CONTRIBUTING.md", "type": "blob", "mode": "100644"},
+            ]})
+        if path == f"{REPO}/git/blobs/{BLOB_SHA}":
+            return httpx.Response(200, json={
+                "encoding": "base64",
+                "content": base64.b64encode(readme.encode("utf-8")).decode("ascii"),
+            })
+        raise AssertionError(f"Unexpected GitHub request: {path}")
+
+    app = create_runtime_app(
+        engine.url,
+        github_transport=httpx.MockTransport(github),
+        github_policy_transport=AsyncFakeGitHubTransport(github),
+    )
+
+    with TestClient(app) as client:
+        created = client.post("/jobs", json=BODY, headers=HEADERS)
+        assert created.status_code == 202
+        job_id = created.json()["id"]
+
+        deadline = time.monotonic() + 10
+        while True:
+            response = client.get(f"/jobs/{job_id}")
+            assert response.status_code == 200
+            result = response.json()
+
+            if result["status"] in {"done", "failed"}:
+                break
+
+            if time.monotonic() >= deadline:
+                pytest.fail("Job did not reach a terminal state")
+
+            time.sleep(0.05)
+
+        assert result["status"] == "failed"
+        assert result["failure"]["code"] == "github_unavailable"
+        assert "report" not in result
+
+    assert calls == Counter({REPO: 1})
+
+
+def test_runtime_retries_temporary_github_failure(migrated_db):
+    _, engine = migrated_db
+    calls = Counter()
+
+    readme = (
+        "# Описание проекта\n\nExample\n\n"
+        "## Запуск\n\nRun\n\n"
+        "## Тестирование\n\nTest\n"
+    )
+
+    def github(request):
+        path = request.url.path
+        calls[path] += 1
+
+        if path == REPO:
+            if calls[path] == 1:
+                return httpx.Response(503, request=request)
+            return httpx.Response(
+                200,
+                json={"private": False, "default_branch": "main"},
+                request=request,
+            )
+
+        if path == f"{REPO}/commits":
+            return httpx.Response(
+                200,
+                json=[{"sha": SHA, "commit": {"tree": {"sha": TREE_SHA}}}],
+                request=request,
+            )
+
+        if path == f"{REPO}/git/trees/{TREE_SHA}":
+            return httpx.Response(
+                200,
+                json={
+                    "truncated": False,
+                    "tree": [
+                        {
+                            "path": "README.md",
+                            "type": "blob",
+                            "mode": "100644",
+                            "sha": BLOB_SHA,
+                        }
+                    ],
+                },
+                request=request,
+            )
+
+        if path == f"{REPO}/git/blobs/{BLOB_SHA}":
+            return httpx.Response(
+                200,
+                json={
+                    "encoding": "base64",
+                    "content": base64.b64encode(
+                        readme.encode("utf-8")
+                    ).decode("ascii"),
+                },
+                request=request,
+            )
+
+        raise AssertionError(f"Unexpected GitHub request: {path}")
+
+    app = create_runtime_app(
+        engine.url,
+        github_transport=httpx.MockTransport(github),
+        github_policy_transport=AsyncFakeGitHubTransport(github),
+    )
+
+    with TestClient(app) as client:
+        created = client.post("/jobs", json=BODY, headers=HEADERS)
+        assert created.status_code == 202
+        job_id = created.json()["id"]
+
+        deadline = time.monotonic() + 10
+        while True:
+            response = client.get(f"/jobs/{job_id}")
+            assert response.status_code == 200
+            result = response.json()
+
+            if result["status"] in {"done", "failed"}:
+                break
+
+            if time.monotonic() >= deadline:
+                pytest.fail("Job did not reach a terminal state")
+
+            time.sleep(0.05)
+
+        assert result["status"] == "done", result
+        assert result["report"]["commit_sha"] == SHA
+
+    assert calls[REPO] == 2
+    assert calls[f"{REPO}/commits"] == 1
+    assert calls[f"{REPO}/git/trees/{TREE_SHA}"] == 1
+    assert calls[f"{REPO}/git/blobs/{BLOB_SHA}"] == 1
+
+
