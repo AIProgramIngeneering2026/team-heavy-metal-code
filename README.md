@@ -133,7 +133,7 @@ python -m pytest -q --ignore=tests/test_migrations.py --ignore-glob="tests/test_
 Для запуска этих проверок из корня репозитория выполните:
 
 ```bash
-python -m pytest -q tests/test_github_adapter.py tests/test_github_http_contract.py
+python -m pytest -q tests/test_github_adapter.py tests/test_github_http_contract.py tests/test_github_metadata.py
 ```
 
 ### Покрытие кода
