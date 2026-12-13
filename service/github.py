@@ -25,6 +25,16 @@ def repository_match(url: str):
     match = REPOSITORY_URL.fullmatch(url)
     return match if match and match[2] not in {".", ".."} else None
 
+def validate_github_metadata(metadata: object) -> None:
+    if not isinstance(metadata, Mapping):
+        raise ValueError("Invalid GitHub repository metadata")
+
+    if not isinstance(metadata.get("private"), bool):
+        raise ValueError("Invalid GitHub repository metadata")
+
+    default_branch = metadata.get("default_branch")
+    if not isinstance(default_branch, str) or not default_branch.strip():
+        raise ValueError("Invalid GitHub repository metadata")
 
 class GitHubError(SnapshotSourceError):
     def __init__(self, code: str):
