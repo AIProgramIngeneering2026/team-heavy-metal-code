@@ -39,7 +39,11 @@ def test_new_job_is_accepted_and_passes_only_public_arguments(client, service):
         "id": "job-123", "status": "created", "status_url": "/jobs/job-123",
         "created_at": "2026-11-23T09:00:00Z", "updated_at": "2026-11-23T09:01:00Z",
     }
-    assert service.create_calls == [{**PAYLOAD, "idempotency_key": "request-1"}]
+    assert service.create_calls == [{
+        **PAYLOAD,
+        "idempotency_key": "request-1",
+        "creation_correlation_id": response.headers["X-Correlation-ID"],
+    }]
 
 
 @pytest.mark.parametrize("state", list(JobState))

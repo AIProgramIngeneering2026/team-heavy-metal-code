@@ -20,6 +20,7 @@ class StoredJob:
 
     job: Job
     history_timestamps: tuple[datetime, ...]
+    creation_correlation_id: str | None = None
 
     @property
     def created_at(self) -> datetime:
@@ -41,7 +42,9 @@ class JobRepository(Protocol):
         """Return detached data, or None if the Job is absent."""
         ...
 
-    def create_if_absent(self, job: Job) -> CreateJobResult:
+    def create_if_absent(
+        self, job: Job, *, creation_correlation_id: str | None = None,
+    ) -> CreateJobResult:
         """Atomically insert a created Job or return the owner of its key.
 
         None means no idempotency key. A duplicate ID without a matching

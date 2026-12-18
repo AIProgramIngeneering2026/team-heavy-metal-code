@@ -202,7 +202,7 @@ HTTP-адаптер предоставляет `POST /jobs` и `GET /jobs/{job_i
 
 ```shell
 python -m alembic upgrade head
-python -m uvicorn service.runtime:app --host 127.0.0.1 --port 8000
+python -m uvicorn service.runtime:app --host 127.0.0.1 --port 8000 --no-access-log
 ```
 
 Используйте отдельную базу приложения, не `TEST_DATABASE_URL`. Поддерживается один экземпляр приложения с одним фоновым Worker; не запускайте несколько процессов Uvicorn с общей базой. Для проверки публичных репозиториев необходим доступ к GitHub API; действуют его ограничения запросов.

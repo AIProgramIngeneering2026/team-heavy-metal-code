@@ -9,7 +9,8 @@
 ```python
 class JobService(Protocol):
     def create_job(
-        self, *, repository_url: str, profile: str, idempotency_key: str
+        self, *, repository_url: str, profile: str, idempotency_key: str,
+        creation_correlation_id: str | None = None,
     ) -> CreationResult: ...
 
     def get_job(self, job_id: str) -> JobView: ...
@@ -20,6 +21,24 @@ class JobService(Protocol):
 `CreationResult` содержит `job: JobView` и `created: bool`. Для нового задания `created=True` даёт HTTP 202; для прежнего задания с тем же ключом и параметрами `created=False` даёт HTTP 200. Адаптер не хранит ключи и не определяет равенство параметров. Конфликт другого тела с прежним ключом сервис сообщает через `IdempotencyConflictError`.
 
 `get_job` только читает сохранённые данные и возвращает `JobView`; отсутствие задания обозначается `JobNotFoundError`. Чтение не запускает Dispatcher и не обращается к GitHub.
+
+## Связь запросов и фоновых событий
+
+Сервис генерирует новый ID для каждого HTTP-запроса и возвращает его в заголовке
+`X-Correlation-ID`. Записи `http_request` содержат этот ID, код HTTP-ответа и, если
+обработчик получил Job, её `job_id`. Входящий заголовок не используется.
+
+Запускайте Uvicorn с `--no-access-log`, чтобы журнал доступа не записывал
+исходные URL и параметры запроса. События `http_request` при этом доступны.
+
+Фоновый воркер читает `StoredJob.creation_correlation_id` и пишет его в поле
+`correlation_id` события `job_processing`. Этот ID принадлежит первому `POST /jobs`,
+создавшему Job, и сохраняется при повторе запроса и переходах состояния. У Job,
+созданных до миграции 0002 или вне HTTP, это поле может быть `null`. Запрос
+`GET /jobs/{job_id}` получает собственный ID. Общий `job_id` связывает все записи Job.
+
+Для проверки используйте `python -m pytest -q tests/api/test_runtime.py::test_runtime_create_complete_and_restart`
+с отдельной PostgreSQL, настроенной через `TEST_DATABASE_URL`.
 
 ## Формат JobView
 
@@ -78,7 +97,7 @@ JSON-тело должно быть объектом только с полям�
 
 ```shell
 python -m alembic upgrade head
-python -m uvicorn service.runtime:app --host 127.0.0.1 --port 8000
+python -m uvicorn service.runtime:app --host 127.0.0.1 --port 8000 --no-access-log
 ```
 
 Swagger доступен по `/docs`, схема — по `/openapi.json`. `api.app:app` остаётся изолированной фабрикой без настроенного сервиса: корректные операции с Job в ней возвращают `500 internal_error`.

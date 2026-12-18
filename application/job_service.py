@@ -75,6 +75,7 @@ class RepositoryJobService:
         repository_url: str,
         profile: str,
         idempotency_key: str,
+        creation_correlation_id: str | None = None,
     ) -> CreationResult:
         _validate_request(repository_url, profile, idempotency_key)
 
@@ -89,7 +90,9 @@ class RepositoryJobService:
             idempotency_key=idempotency_key,
         )
 
-        result = self._repository.create_if_absent(job)
+        result = self._repository.create_if_absent(
+            job, creation_correlation_id=creation_correlation_id,
+        )
         stored_job = result.record.job
 
         if not result.created and (

@@ -11,6 +11,7 @@ jobs = sa.Table(
     sa.Column("operation", sa.String, nullable=False),
     sa.Column("params", sa.JSON(none_as_null=True), nullable=False),
     sa.Column("idempotency_key", sa.String, nullable=True),
+    sa.Column("creation_correlation_id", sa.String(32), nullable=True),
     sa.Column("state", sa.String, nullable=False),
     sa.Column("commit_sha", sa.String, nullable=True),
     sa.Column("report", sa.JSON(none_as_null=True), nullable=True),

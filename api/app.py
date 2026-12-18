@@ -14,7 +14,7 @@ from core.errors import InvalidStateTransition, OperationNotSupported
 from core.registry import UnknownOperationError
 
 from .errors import http_error, service_error, unexpected_error, validation_error
-from .middleware import RequestBodyMiddleware
+from .middleware import CorrelationMiddleware, RequestBodyMiddleware
 from .models import CreateJobRequest, ErrorResponse, JobReference, JobStatusResponse
 from .presentation import job_reference, job_status
 
@@ -37,6 +37,7 @@ def create_app(
     )
     app.state.job_service = service
     app.add_middleware(RequestBodyMiddleware)
+    app.add_middleware(CorrelationMiddleware)
     app.add_exception_handler(RequestValidationError, validation_error)
     app.add_exception_handler(HTTPException, http_error)
     app.add_exception_handler(Exception, unexpected_error)
@@ -52,14 +53,19 @@ def create_app(
             code: {"model": ErrorResponse} for code in (400, 409, 413, 415, 422, 500)
         }},
     )
-    def create_job(payload: CreateJobRequest, idempotency_key: IdempotencyKey, service: Service):
+    def create_job(
+        request: Request, payload: CreateJobRequest, idempotency_key: IdempotencyKey, service: Service,
+    ):
+        request.state.operation = "create_job"
         if service is None:
             raise RuntimeError("Job service has not been configured")
         result = service.create_job(
             repository_url=payload.repository_url,
             profile=payload.profile,
             idempotency_key=idempotency_key,
+            creation_correlation_id=request.state.correlation_id,
         )
+        request.state.job_id = result.job.id
         reference = job_reference(result.job)
         return JSONResponse(status_code=202 if result.created else 200, content=reference.model_dump(mode="json"))
 
@@ -67,10 +73,13 @@ def create_app(
         "/jobs/{job_id}", response_model=JobStatusResponse, operation_id="getJob",
         responses={code: {"model": ErrorResponse} for code in (404, 500)},
     )
-    def get_job(job_id: str, service: Service):
+    def get_job(request: Request, job_id: str, service: Service):
+        request.state.operation = "get_job"
         if service is None:
             raise RuntimeError("Job service has not been configured")
-        return job_status(service.get_job(job_id))
+        job = service.get_job(job_id)
+        request.state.job_id = job.id
+        return job_status(job)
 
     generated_openapi = app.openapi
 

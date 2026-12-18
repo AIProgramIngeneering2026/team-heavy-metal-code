@@ -33,7 +33,8 @@ class CreationResult:
 
 class JobService(Protocol):
     def create_job(
-            self, *, repository_url: str, profile: str, idempotency_key: str
+            self, *, repository_url: str, profile: str, idempotency_key: str,
+            creation_correlation_id: str | None = None,
     ) -> CreationResult:
         """Save a new job, return an existing one, or raise a conflict.
 

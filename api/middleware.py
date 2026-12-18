@@ -1,12 +1,60 @@
-"""Bound actual request bytes before FastAPI reads or parses the JSON body."""
+"""Assign HTTP correlation IDs and bound request bodies before parsing."""
 
 import json
+import logging
+from uuid import uuid4
 
+from starlette.datastructures import MutableHeaders
 from starlette.types import ASGIApp, Receive, Scope, Send
+
+from application.events import log_event
 
 from .errors import error_response
 
 MAX_BODY_BYTES = 65536
+
+
+class CorrelationMiddleware:
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
+        correlation_id = uuid4().hex
+        state = scope.setdefault("state", {})
+        state["correlation_id"] = correlation_id
+        status = None
+        error_type = None
+
+        async def send_with_id(message):
+            nonlocal status
+            if message["type"] == "http.response.start":
+                status = message["status"]
+                MutableHeaders(scope=message)["X-Correlation-ID"] = correlation_id
+            await send(message)
+
+        try:
+            await self.app(scope, receive, send_with_id)
+        except Exception as exc:
+            error_type = type(exc).__name__
+            if status is not None:
+                raise
+            response = error_response(500, "internal_error", "Internal server error.")
+            await response(scope, receive, send_with_id)
+        finally:
+            failed = error_type is not None or (status is not None and status >= 500)
+            log_event(
+                "http_request",
+                level=logging.ERROR if failed else logging.INFO,
+                correlation_id=correlation_id,
+                operation=state.get("operation"),
+                job_id=state.get("job_id"),
+                status=status,
+                error_type=error_type,
+            )
 
 
 def reject_nonfinite_number(value):
