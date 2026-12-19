@@ -1,7 +1,5 @@
 """Safe, uniform errors at the HTTP boundary."""
 
-import logging
-
 from fastapi import Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
@@ -11,7 +9,6 @@ from application.errors import IdempotencyConflictError, InvalidJobParametersErr
 from core.errors import InvalidStateTransition, OperationNotSupported
 from core.registry import UnknownOperationError
 
-logger = logging.getLogger(__name__)
 FIELD_LIMITS = {"repository_url": 2048, "profile": 64, "Idempotency-Key": 128}
 PUBLIC_FIELDS = {*FIELD_LIMITS, "job_id", "params.required_paths", "params.readme_path", "params.required_sections"}
 
@@ -25,7 +22,6 @@ def error_response(status: int, code: str, message: str, details=(), headers=Non
 
 
 async def unexpected_error(request: Request, exc: Exception) -> JSONResponse:
-    logger.error("Request failed", exc_info=exc)
     return error_response(500, "internal_error", "Internal server error.")
 
 

@@ -10,13 +10,15 @@ from core.job_snapshot import JobSnapshot
 from core.repository import CreateJobResult, RepositoryConflictError, StoredJob
 
 
-def _record(snapshot: JobSnapshot, times: tuple[datetime, ...]) -> StoredJob:
-    return StoredJob(snapshot.to_job(), times)
+def _record(
+    snapshot: JobSnapshot, times: tuple[datetime, ...], creation_correlation_id: str | None,
+) -> StoredJob:
+    return StoredJob(snapshot.to_job(), times, creation_correlation_id)
 
 
 class InMemoryJobRepository:
     def __init__(self) -> None:
-        self._jobs: dict[str, tuple[JobSnapshot, tuple[datetime, ...]]] = {}
+        self._jobs: dict[str, tuple[JobSnapshot, tuple[datetime, ...], str | None]] = {}
         self._keys: dict[str, str] = {}
         self._claimed: set[str] = set()
         self._lock = Lock()
@@ -26,7 +28,9 @@ class InMemoryJobRepository:
             entry = self._jobs.get(job_id)
             return _record(*entry) if entry is not None else None
 
-    def create_if_absent(self, job: Job) -> CreateJobResult:
+    def create_if_absent(
+        self, job: Job, *, creation_correlation_id: str | None = None,
+    ) -> CreateJobResult:
         snapshot = JobSnapshot.from_job(job)
         snapshot.to_job()
         if snapshot.state is not JobState.CREATED:
@@ -40,8 +44,8 @@ class InMemoryJobRepository:
                 raise RepositoryConflictError("Job ID already exists")
 
             times = (datetime.now(timezone.utc),)
-            result = CreateJobResult(_record(snapshot, times), True)
-            self._jobs[snapshot.id] = (snapshot, times)
+            result = CreateJobResult(_record(snapshot, times, creation_correlation_id), True)
+            self._jobs[snapshot.id] = (snapshot, times, creation_correlation_id)
             if key is not None:
                 self._keys[key] = snapshot.id
             return result
@@ -50,7 +54,7 @@ class InMemoryJobRepository:
         snapshot = JobSnapshot.from_job(job)
         snapshot.to_job()
         with self._lock:
-            old, times = self._jobs[snapshot.id]
+            old, times, creation_correlation_id = self._jobs[snapshot.id]
             if old.state is not expected_state:
                 raise RepositoryConflictError("Stored Job state has changed")
             if (
@@ -63,15 +67,15 @@ class InMemoryJobRepository:
                 raise RepositoryConflictError("Stored Job data cannot be rewritten")
 
             times = (*times, max(times[-1], datetime.now(timezone.utc)))
-            result = _record(snapshot, times)
-            self._jobs[snapshot.id] = (snapshot, times)
+            result = _record(snapshot, times, creation_correlation_id)
+            self._jobs[snapshot.id] = (snapshot, times, creation_correlation_id)
             return result
 
     def list_by_state(self, state: JobState) -> list[StoredJob]:
         with self._lock:
             records = [
-                _record(snapshot, times)
-                for snapshot, times in self._jobs.values()
+                _record(snapshot, times, creation_correlation_id)
+                for snapshot, times, creation_correlation_id in self._jobs.values()
                 if snapshot.state is state
             ]
             return sorted(records, key=lambda record: (record.created_at, record.job.id))

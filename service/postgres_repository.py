@@ -95,7 +95,7 @@ class PostgresJobRepository:
             history=history,
         )
 
-        return StoredJob(snapshot.to_job(), timestamps)
+        return StoredJob(snapshot.to_job(), timestamps, first["creation_correlation_id"])
 
     def _read_record(
         self,
@@ -113,7 +113,9 @@ class PostgresJobRepository:
         with self._engine.connect() as conn:
             return self._read_record(conn, job_id)
 
-    def create_if_absent(self, job: Job) -> CreateJobResult:
+    def create_if_absent(
+        self, job: Job, *, creation_correlation_id: str | None = None,
+    ) -> CreateJobResult:
         snapshot = JobSnapshot.from_job(job)
         snapshot.to_job()
 
@@ -130,6 +132,7 @@ class PostgresJobRepository:
                     operation=snapshot.operation,
                     params=snapshot.params,
                     idempotency_key=snapshot.idempotency_key,
+                    creation_correlation_id=creation_correlation_id,
                     state=snapshot.state.value,
                     commit_sha=snapshot.commit_sha,
                     report=snapshot.report,

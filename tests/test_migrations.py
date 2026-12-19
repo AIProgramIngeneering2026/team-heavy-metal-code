@@ -83,7 +83,7 @@ def test_upgrade_empty_database_and_repeat(migrated_db):
     with engine.connect() as conn:
         assert conn.execute(
             sa.text("SELECT version_num FROM alembic_version")
-        ).scalar_one() == "0001"
+        ).scalar_one() == "0002"
 
     command.check(config)
 
@@ -94,6 +94,22 @@ def test_downgrade_and_upgrade(migrated_db):
     assert not {"jobs", "job_history"} & set(sa.inspect(engine).get_table_names())
     command.upgrade(config, "head")
     assert {"jobs", "job_history"} <= set(sa.inspect(engine).get_table_names())
+
+
+def test_upgrade_preserves_jobs_without_creation_correlation_id(migrated_db):
+    config, engine = migrated_db
+    command.downgrade(config, "0001")
+    with engine.begin() as conn:
+        conn.execute(jobs.insert().values(**job_row()))
+        conn.execute(job_history.insert().values(
+            job_id="job-1", sequence=0, to_state="created", created_at=NOW,
+        ))
+
+    command.upgrade(config, "head")
+
+    record = PostgresJobRepository(engine).get("job-1")
+    assert record.job.id == "job-1"
+    assert record.creation_correlation_id is None
 
 
 def test_unique_idempotency_key_and_optional_key(migrated_db):

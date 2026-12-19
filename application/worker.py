@@ -10,6 +10,8 @@ from core.job import JobState
 from core.repository import JobRepository
 from core.snapshot_source import SnapshotSource
 
+from .events import log_event
+
 logger = logging.getLogger(__name__)
 
 
@@ -63,6 +65,12 @@ class JobWorker:
                 return False
 
             job = record.job
+            log_event(
+                "job_processing",
+                job_id=job.id,
+                operation=job.operation,
+                correlation_id=record.creation_correlation_id,
+            )
             resolved = self._dispatcher.prepare_claimed(
                 job,
                 source=self._source,

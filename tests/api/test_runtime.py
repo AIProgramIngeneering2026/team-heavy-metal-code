@@ -1,6 +1,8 @@
 """Exercise the production composition with PostgreSQL and mocked GitHub HTTP."""
 
 import base64
+import json
+import logging
 import time
 from collections import Counter
 
@@ -31,9 +33,11 @@ class AsyncFakeGitHubTransport(httpx.AsyncBaseTransport):
         return self.handler(request)
 
 
-def test_runtime_create_complete_and_restart(migrated_db):
+def test_runtime_create_complete_and_restart(migrated_db, caplog):
     _, engine = migrated_db
     calls = Counter()
+    secret = "test-secret-must-stay-out-of-the-journal"
+    caplog.set_level(logging.INFO, logger="uvicorn.error.heavy_metal")
     readme = (
         "# Описание проекта\n\nExample\n\n"
         "## Запуск\n\nRun\n\n"
@@ -59,7 +63,7 @@ def test_runtime_create_complete_and_restart(migrated_db):
         if path == f"{REPO}/git/blobs/{BLOB_SHA}":
             return httpx.Response(200, json={
                 "encoding": "base64",
-                "content": base64.b64encode(readme.encode("utf-8")).decode("ascii"),
+                "content": base64.b64encode((readme + secret).encode("utf-8")).decode("ascii"),
             })
         raise AssertionError(f"Unexpected GitHub request: {path}")
 
@@ -72,7 +76,8 @@ def test_runtime_create_complete_and_restart(migrated_db):
 
     app = new_app()
     with TestClient(app) as client:
-        created = client.post("/jobs", json=BODY, headers=HEADERS)
+        headers = {"Idempotency-Key": secret, "X-Correlation-ID": secret}
+        created = client.post("/jobs", json=BODY, headers=headers)
         assert created.status_code == 202
         reference = created.json()
         assert reference["status"] == "created"
@@ -107,7 +112,7 @@ def test_runtime_create_complete_and_restart(migrated_db):
         assert stored.status_code == 200
         assert stored.json() == completed
 
-        replay = client.post("/jobs", json=BODY, headers=HEADERS)
+        replay = client.post("/jobs", json=BODY, headers=headers)
         assert replay.status_code == 200
         assert replay.json() == {
             **{field: completed[field] for field in ("id", "status", "created_at", "updated_at")},
@@ -116,8 +121,30 @@ def test_runtime_create_complete_and_restart(migrated_db):
 
     assert restarted.state.job_service is None
     assert calls == before_restart
+    creation_id = created.headers["X-Correlation-ID"]
+    read_id = stored.headers["X-Correlation-ID"]
+    replay_id = replay.headers["X-Correlation-ID"]
+    assert len({creation_id, read_id, replay_id, secret}) == 4
+    records = [
+        json.loads(record.getMessage())
+        for record in caplog.records
+        if record.name == "uvicorn.error.heavy_metal"
+    ]
+    assert records
+    assert all(event["job_id"] == job_id for event in records)
+    background_ids = {
+        event["correlation_id"] for event in records if event["event"] == "job_processing"
+    }
+    assert background_ids == {creation_id}
+    http_events = {event["correlation_id"]: event for event in records if event["event"] == "http_request"}
+    assert http_events[creation_id]["operation"] == "create_job"
+    assert http_events[read_id]["operation"] == "get_job"
+    assert http_events[replay_id]["status"] == 200
+    assert secret not in caplog.text
     with engine.connect() as connection:
-        assert connection.execute(sa.select(jobs.c.id)).scalars().all() == [job_id]
+        assert connection.execute(sa.select(jobs.c.id, jobs.c.creation_correlation_id)).one() == (
+            job_id, creation_id,
+        )
 
 
 @pytest.mark.parametrize(
