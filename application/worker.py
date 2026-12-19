@@ -70,21 +70,33 @@ class JobWorker:
                 job_id=job.id,
                 operation=job.operation,
                 correlation_id=record.creation_correlation_id,
+                outcome="started",
             )
             resolved = self._dispatcher.prepare_claimed(
                 job,
                 source=self._source,
                 repository=self._repository,
             )
-            if resolved is None:
-                return True
+        if resolved is not None:
+            # Release the claim only after the running state and SHA are saved.
+            self._dispatcher.complete_started(
+                job,
+                resolved,
+                source=self._source,
+                repository=self._repository,
+            )
 
-        # Release the claim only after the running state and SHA are saved.
-        self._dispatcher.complete_started(
-            job,
-            resolved,
-            source=self._source,
-            repository=self._repository,
+        # Both dispatcher paths have persisted the terminal state at this point.
+        failure = job.error
+        code = failure.get("code") if failure is not None else None
+        log_event(
+            "job_finished",
+            level=logging.WARNING if job.state is JobState.FAILED else logging.INFO,
+            job_id=job.id,
+            operation=job.operation,
+            correlation_id=record.creation_correlation_id,
+            outcome=job.state.value,
+            error_code=code if isinstance(code, str) else None,
         )
         return True
 
