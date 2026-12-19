@@ -1,14 +1,17 @@
 """Composition root for the runnable repository-checking service."""
 
+import asyncio
 from contextlib import ExitStack, asynccontextmanager
 import os
 
 import httpx
-from fastapi import FastAPI
-from sqlalchemy import create_engine
-from sqlalchemy.engine import URL, make_url
+from fastapi import FastAPI, Request
+from sqlalchemy import create_engine, select
+from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.engine import URL, Engine, make_url
 
 from api.app import create_app
+from api.errors import error_response
 from application.job_service import RepositoryJobService
 from application.worker import JobWorker
 from core.dispatcher import Dispatcher
@@ -16,10 +19,21 @@ from core.profiles import register_basic_profile
 from core.readme_sections import ReadmeSectionsTool
 from core.registry import Registry
 from core.required_files import RequiredFilesTool
+from service.db_models import job_history, jobs
 from service.github import GitHub
 from service.github_metadata import validate_metadata
 from service.github_request_policy import GitHubRequestPolicy
 from service.postgres_repository import PostgresJobRepository
+
+
+READINESS_TIMEOUT = 2.0
+
+
+def _check_storage(engine: Engine) -> None:
+    # Resolve the columns used by the repository without fetching user data.
+    with engine.connect() as connection:
+        connection.exec_driver_sql("SET LOCAL statement_timeout = '1s'")
+        connection.execute(select(jobs, job_history).select_from(jobs.join(job_history)).limit(0))
 
 
 def create_runtime_app(
@@ -67,14 +81,36 @@ def create_runtime_app(
             # start() restores interrupted jobs before accepting requests.
             worker.start()
             resources.callback(worker.stop)
+            app.state.engine = engine
             app.state.job_service = service
             try:
                 yield
             finally:
+                app.state.engine = None
                 app.state.job_service = None
                 # ExitStack stops the worker before closing the client and engine.
 
-    return create_app(lifespan=lifespan)
+    app = create_app(lifespan=lifespan)
+
+    # Operational probes are separate from the public Job API contract.
+    @app.get("/livez", include_in_schema=False)
+    async def livez(request: Request):
+        request.state.operation = "liveness"
+        return {"status": "alive"}
+
+    @app.get("/readyz", include_in_schema=False)
+    async def readyz(request: Request):
+        request.state.operation = "readiness"
+        try:
+            await asyncio.wait_for(
+                asyncio.to_thread(_check_storage, request.app.state.engine),
+                timeout=READINESS_TIMEOUT,
+            )
+        except (SQLAlchemyError, TimeoutError):
+            return error_response(503, "not_ready", "Job storage is not ready.")
+        return {"status": "ready"}
+
+    return app
 
 
 app = create_runtime_app()
