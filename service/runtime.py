@@ -2,16 +2,18 @@
 
 import asyncio
 from contextlib import ExitStack, asynccontextmanager
+import logging
 import os
 
 import httpx
 from fastapi import FastAPI, Request
 from sqlalchemy import create_engine, select
-from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.exc import SQLAlchemyError, TimeoutError as PoolTimeout
 from sqlalchemy.engine import URL, Engine, make_url
 
 from api.app import create_app
 from api.errors import error_response
+from application.events import log_event
 from application.job_service import RepositoryJobService
 from application.worker import JobWorker
 from core.dispatcher import Dispatcher
@@ -29,10 +31,30 @@ from service.postgres_repository import PostgresJobRepository
 READINESS_TIMEOUT = 2.0
 
 
+class _ReadOnlyStorage(RuntimeError):
+    """The current transaction cannot accept a new Job."""
+
+
+def _readiness_reason(error: Exception) -> str:
+    if isinstance(error, _ReadOnlyStorage):
+        return "read_only"
+    if isinstance(error, (TimeoutError, PoolTimeout)):
+        return "timeout"
+    # Classify driver errors without exposing SQL, connection details or values.
+    sqlstate = getattr(getattr(error, "orig", None), "sqlstate", None)
+    if sqlstate in {"42703", "42P01"}:
+        return "schema_mismatch"
+    if sqlstate == "57014":
+        return "query_canceled"
+    return "database_error"
+
+
 def _check_storage(engine: Engine) -> None:
     # Resolve the columns used by the repository without fetching user data.
     with engine.connect() as connection:
         connection.exec_driver_sql("SET LOCAL statement_timeout = '1s'")
+        if connection.exec_driver_sql("SHOW transaction_read_only").scalar_one() == "on":
+            raise _ReadOnlyStorage
         connection.execute(select(jobs, job_history).select_from(jobs.join(job_history)).limit(0))
 
 
@@ -106,7 +128,17 @@ def create_runtime_app(
                 asyncio.to_thread(_check_storage, request.app.state.engine),
                 timeout=READINESS_TIMEOUT,
             )
-        except (SQLAlchemyError, TimeoutError):
+        except (SQLAlchemyError, TimeoutError, _ReadOnlyStorage) as exc:
+            reason = _readiness_reason(exc)
+            log_event(
+                "readiness_failed",
+                level=logging.WARNING,
+                correlation_id=request.state.correlation_id,
+                operation="readiness",
+                reason=reason,
+                error_type=type(exc).__name__,
+                timeout=reason == "timeout",
+            )
             return error_response(503, "not_ready", "Job storage is not ready.")
         return {"status": "ready"}
 
