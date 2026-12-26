@@ -1,6 +1,7 @@
 """Assign HTTP correlation IDs and bound request bodies before parsing."""
 
 import json
+import re
 import logging
 from uuid import uuid4
 
@@ -66,7 +67,9 @@ class RequestBodyMiddleware:
         self.app = app
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        if scope["type"] != "http" or scope["method"] != "POST" or scope["path"] != "/jobs":
+        if scope["type"] != "http" or scope["method"] != "POST" or (
+            scope["path"] != "/jobs" and not re.fullmatch(r"/proposals/[^/]+/decision", scope["path"])
+        ):
             await self.app(scope, receive, send)
             return
         body = bytearray()

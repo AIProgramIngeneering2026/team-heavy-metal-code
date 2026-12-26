@@ -50,6 +50,8 @@ async def validation_error(request: Request, exc: RequestValidationError) -> JSO
                 "model_attributes_type": "Must be a JSON object.",
                 "value_error": "Must be a public GitHub repository URL.",
             }.get(error["type"], "Invalid value.")
+            if field == "choice" and error["type"] == "literal_error":
+                issue = "Choose accept or reject."
             if field == "repository_url" and error["type"] == "string_pattern_mismatch":
                 issue = "Must be a public GitHub repository URL."
         details.append({"field": field, "issue": issue})
@@ -70,7 +72,7 @@ async def http_error(request: Request, exc: HTTPException) -> JSONResponse:
 
 
 async def service_error(request: Request, exc: Exception) -> JSONResponse:
-    if isinstance(exc, JobNotFoundError) and request.method == "GET":
+    if isinstance(exc, JobNotFoundError) and (request.method == "GET" or request.url.path.endswith("/advice")):
         return error_response(404, "job_not_found", "Job was not found.", [
             {"field": "job_id", "issue": "No job exists with this ID."}
         ])
