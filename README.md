@@ -54,6 +54,44 @@
 
 ## Запуск
 
+### Демонстрация анализа и решения оператора (8.5–8.6)
+
+Из корня чистого клона с Docker Compose V2 запустите приложение и БД.
+Затем запустите демонстрацию в изолированном тестовом окружении.
+Команды для Bash:
+
+```bash
+docker compose up -d --build
+docker compose --profile test run --rm --build tests sh -ec '
+  export TEST_DATABASE_URL="postgresql+psycopg://postgres:$(cat /run/hmc/password)@test-db:5432/hmc_test"
+  python -m pytest -q -p no:cacheprovider tests/integration/test_advice.py --log-cli-level=INFO
+'
+docker compose --profile test down
+```
+
+Демонстрация использует отдельную PostgreSQL, HTTP-маршруты приложения,
+подставные ответы GitHub и MockAdviceTool. Личные ключи и доступ к LLM
+не нужны. Для запуска всего набора, включая новые тесты, используйте
+`docker compose --profile test run --rm --build tests` до остановки.
+
+В [сценариях](tests/integration/test_advice.py) POST /jobs/{job_id}/advice
+возвращает предложение, POST /proposals/{proposal_id}/decision сохраняет
+выбор оператора, GET /jobs/{job_id}/advice возвращает сохранённые данные.
+Тесты сравнивают исходный Job и счётчик обращений к GitHub до и после анализа.
+
+Пример событий тестового прогона (время и уровень опущены):
+
+```jsonl
+{"event":"advice_analyzed","job_id":"bbc59a8a2ad8432c8fc1e9033eb8032d","proposal_id":"04d89af685c64e1b82807f759cd2ede6","correlation_id":"1085949b4879435c9a2ec5380f6f3fd3"}
+{"event":"advice_decided","job_id":"bbc59a8a2ad8432c8fc1e9033eb8032d","proposal_id":"04d89af685c64e1b82807f759cd2ede6","correlation_id":"60f71a9efd4a41409647915624f11d3e","choice":"accept"}
+{"event":"advice_failed","job_id":"edb0debf970c42bc94f88b89e5d31532","correlation_id":"4a1135c016d348cd8ca5530ec9f9fa5c","reason":"evidence_mismatch"}
+```
+
+У анализа и решения разные correlation_id при общих job_id и proposal_id.
+В третьем событии Tool указал failed для задания done. Проверка отклонила
+ответ до сохранения, поэтому ID предложения нет. Повтор с верным фактом
+возвращает предложение в состоянии pending.
+
 ### Docker Compose (практика 7.5)
 
 Нужны Docker с Linux-контейнерами и Docker Compose V2. При первой сборке

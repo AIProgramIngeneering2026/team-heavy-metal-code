@@ -1,6 +1,7 @@
 """Application use cases for advisory analysis of an existing terminal Job."""
 
 from concurrent.futures import ThreadPoolExecutor
+import logging
 from math import isfinite
 from threading import BoundedSemaphore
 from time import monotonic
@@ -14,6 +15,7 @@ from .advice_contracts import (
     InvalidAdvice, JobNotFinished, Proposal, ProposalNotFound,
 )
 from .contracts import JobService, JobView
+from .events import log_event
 
 
 ADVICE_TIMEOUT = 2.0
@@ -35,6 +37,10 @@ def _build_context(job: JobView) -> AdviceContext:
     raise JobNotFinished("Job has not finished.")
 
 
+class _InvalidEvidence(InvalidAdvice):
+    """A well-formed fact is missing from the input or contradicts it."""
+
+
 def _validate_advice(raw: object, context: AdviceContext) -> Advice:
     """Validate the raw response and verify facts against the original input."""
     # Only accept a raw object with raw nested facts; an already-constructed
@@ -51,10 +57,10 @@ def _validate_advice(raw: object, context: AdviceContext) -> Advice:
         raise InvalidAdvice("Tool response failed schema validation.") from None
     for fact in advice.evidence:
         if fact.field not in context:
-            raise InvalidAdvice("Tool evidence refers to an unavailable field.")
+            raise _InvalidEvidence("Tool evidence refers to an unavailable field.")
         expected = context[fact.field]
         if type(fact.value) is not type(expected) or fact.value != expected:
-            raise InvalidAdvice("Tool evidence does not match the Job context.")
+            raise _InvalidEvidence("Tool evidence does not match the Job context.")
     return advice
 
 
@@ -112,13 +118,28 @@ class RepositoryAdviceService:
         if job.state not in (JobState.DONE, JobState.FAILED):
             raise JobNotFinished("Job has not finished.")
         existing = self._repository.get(job_id)
-        if existing is not None:
-            return existing
-        context = _build_context(job)
-        raw = self._execute(context)
-        advice = _validate_advice(raw, context)
-        # The repository atomically inserts or returns the winning proposal.
-        return self._repository.save_once(job_id, advice)
+        if existing is None:
+            reason = "invalid_job_context"
+            try:
+                context = _build_context(job)
+                reason = "tool_failure"
+                raw = self._execute(context)
+                reason = "invalid_schema"
+                advice = _validate_advice(raw, context)
+            except (InvalidAdvice, AdviceTimeout) as exc:
+                if isinstance(exc, _InvalidEvidence):
+                    reason = "evidence_mismatch"
+                elif isinstance(exc, AdviceTimeout):
+                    reason = "timeout"
+                log_event(
+                    "advice_failed", level=logging.WARNING, job_id=job.id,
+                    correlation_id=correlation_id, reason=reason,
+                )
+                raise
+            existing = self._repository.save_once(job_id, advice)
+        log_event("advice_analyzed", job_id=existing.job_id, proposal_id=existing.proposal_id,
+                  correlation_id=correlation_id)
+        return existing
 
     def get(self, job_id: str) -> Proposal:
         self._jobs.get_job(job_id)
@@ -131,4 +152,7 @@ class RepositoryAdviceService:
         self, proposal_id: str, choice: Choice, comment: str, *, correlation_id: str,
     ) -> Proposal:
         # This service must not execute recommendations, even after acceptance.
-        return self._repository.decide(proposal_id, choice, comment)
+        proposal = self._repository.decide(proposal_id, choice, comment)
+        log_event("advice_decided", job_id=proposal.job_id, proposal_id=proposal.proposal_id,
+                  correlation_id=correlation_id, choice=choice)
+        return proposal
