@@ -299,10 +299,14 @@ def test_capacity_bounds_late_tool_calls(jobs, repository, tool):
     job_id = create_job(jobs)
     release = Event()
     entered = [Event() for _ in range(MAX_ADVICE_WORKERS)]
+    finished = [Event() for _ in range(MAX_ADVICE_WORKERS)]
+
     # Each sequential caller times out, leaving its Tool call active.
     def blocking(context):
-        next(event for event in entered if not event.is_set()).set()
+        index = next(i for i, event in enumerate(entered) if not event.is_set())
+        entered[index].set()
         assert release.wait(5)
+        finished[index].set()
         return valid_response()
 
     tool.execute.side_effect = blocking
@@ -312,10 +316,27 @@ def test_capacity_bounds_late_tool_calls(jobs, repository, tool):
             with pytest.raises(AdviceTimeout):
                 service.analyze(job_id, correlation_id=str(index))
             assert entered[index].is_set()
+
         with pytest.raises(AdviceTimeout, match="capacity"):
             service.analyze(job_id, correlation_id="overflow")
         assert tool.execute.call_count == MAX_ADVICE_WORKERS
         repository.save_once.assert_not_called()
+
+        # Release active calls and verify that analysis recovers.
+        tool.execute.side_effect = None
+        tool.execute.return_value = valid_response()
+        release.set()
+
+        for event in finished:
+            assert event.wait(2)
+
+        repository.save_once.assert_not_called()
+
+        proposal = service.analyze(job_id, correlation_id="recovery")
+        assert proposal.job_id == job_id
+        assert proposal.decision is None
+        assert tool.execute.call_count == MAX_ADVICE_WORKERS + 1
+        repository.save_once.assert_called_once_with(job_id, proposal.advice)
     finally:
         release.set()
         service.close()
