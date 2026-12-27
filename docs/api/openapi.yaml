@@ -226,8 +226,272 @@ paths:
         "500":
           $ref: "#/components/responses/InternalServerError"
 
+  /jobs/{job_id}/advice:
+    post:
+      operationId: analyzeJob
+      parameters:
+      - name: job_id
+        in: path
+        required: true
+        schema:
+          type: string
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProposalResponse'
+          description: Saved proposal
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+          description: Job or proposal not found
+        '500':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+          description: Internal error
+        '503':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+          description: Advice unavailable
+        '400':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+          description: Invalid request body
+        '409':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+          description: Unfinished job or conflicting decision
+        '502':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+          description: Invalid advice
+        '504':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+          description: Tool timeout
+    get:
+      operationId: getAdvice
+      parameters:
+      - name: job_id
+        in: path
+        required: true
+        schema:
+          type: string
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProposalResponse'
+          description: Saved proposal
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+          description: Job or proposal not found
+        '500':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+          description: Internal error
+        '503':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+          description: Advice unavailable
+  /proposals/{proposal_id}/decision:
+    post:
+      operationId: recordDecision
+      parameters:
+      - name: proposal_id
+        in: path
+        required: true
+        schema:
+          type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DecisionRequest'
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProposalResponse'
+          description: Saved proposal
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+          description: Job or proposal not found
+        '500':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+          description: Internal error
+        '503':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+          description: Advice unavailable
+        '400':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+          description: Invalid request body
+        '409':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+          description: Unfinished job or conflicting decision
+        '413':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+          description: Payload too large
+        '415':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+          description: Unsupported media type
+        '422':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+          description: Invalid fields
+
 components:
   schemas:
+    DecisionRequest:
+      properties:
+        choice:
+          type: string
+          enum:
+          - accept
+          - reject
+        comment:
+          type: string
+          pattern: \S
+      additionalProperties: false
+      type: object
+      required:
+      - choice
+      - comment
+    Evidence:
+      properties:
+        field:
+          type: string
+          enum:
+          - state
+          - compliant
+          - error_code
+        value:
+          anyOf:
+          - type: string
+          - type: boolean
+      additionalProperties: false
+      type: object
+      required:
+      - field
+      - value
+    Advice:
+      properties:
+        action:
+          type: string
+          enum:
+          - review_report
+          - check_github_access
+          - manual_review
+        reason:
+          type: string
+          pattern: \S
+        evidence:
+          items:
+            $ref: '#/components/schemas/Evidence'
+          type: array
+          minItems: 1
+        confidence:
+          type: number
+          maximum: 1.0
+          minimum: 0.0
+      additionalProperties: false
+      type: object
+      required:
+      - action
+      - reason
+      - evidence
+      - confidence
+    ProposalResponse:
+      properties:
+        proposal_id:
+          type: string
+          pattern: \S
+        job_id:
+          type: string
+          pattern: \S
+        advice:
+          $ref: '#/components/schemas/Advice'
+        decision:
+          type: object
+          properties:
+            choice:
+              type: string
+              enum:
+              - accept
+              - reject
+            comment:
+              type: string
+              pattern: \S
+            decided_at:
+              type: string
+              format: date-time
+          additionalProperties: false
+          required:
+          - choice
+          - comment
+          - decided_at
+        status:
+          type: string
+          enum:
+          - pending
+          - accepted
+          - rejected
+      additionalProperties: false
+      type: object
+      required:
+      - proposal_id
+      - job_id
+      - advice
+      - status
+
     CreateJobRequest:
       type: object
       additionalProperties: false
