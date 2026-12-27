@@ -94,7 +94,8 @@ def test_upgrade_empty_database_and_repeat(migrated_db):
     command.check(config)
 
 
-def test_advice_migration_preserves_legacy_job_and_decision_across_restart(migrated_db):
+@pytest.mark.parametrize("state", [JobState.DONE, JobState.FAILED])
+def test_advice_migration_preserves_legacy_job_and_decision_across_restart(migrated_db, state):
     config, engine = migrated_db
     command.downgrade(config, "0002")
     repository = PostgresJobRepository(engine)
@@ -107,16 +108,19 @@ def test_advice_migration_preserves_legacy_job_and_decision_across_restart(migra
     repository.create_if_absent(job)
     job.start("a" * 40)
     repository.save(job, expected_state=JobState.CREATED)
-    job.finish({
-        "repository_url": job.params["repository_url"],
-        "profile": job.params["profile"],
-        "commit_sha": job.commit_sha,
-        "compliant": True,
-        "results": [
-            {"check_name": name, "status": True, "details": "Passed"}
-            for name in get_args(CheckName)
-        ],
-    })
+    if state is JobState.FAILED:
+        job.fail({"code": "github_unavailable"})
+    else:
+        job.finish({
+            "repository_url": job.params["repository_url"],
+            "profile": job.params["profile"],
+            "commit_sha": job.commit_sha,
+            "compliant": True,
+            "results": [
+                {"check_name": name, "status": True, "details": "Passed"}
+                for name in get_args(CheckName)
+            ],
+        })
     repository.save(job, expected_state=JobState.RUNNING)
 
     job_url = f"/jobs/{job.id}"
@@ -138,6 +142,10 @@ def test_advice_migration_preserves_legacy_job_and_decision_across_restart(migra
         proposal = analysis.json()
         assert proposal["status"] == "pending"
         assert "decision" not in proposal
+        if state is JobState.FAILED:
+            assert legacy.json()["failure"]["code"] == "github_unavailable"
+            assert proposal["advice"]["action"] == "check_github_access"
+            assert {"field": "error_code", "value": "github_unavailable"} in proposal["advice"]["evidence"]
         decision_url = f"/proposals/{proposal['proposal_id']}/decision"
         assert client.post(decision_url, json={**payload, "comment": " \t\n"}).status_code == 422
 
@@ -149,6 +157,9 @@ def test_advice_migration_preserves_legacy_job_and_decision_across_restart(migra
         decision = accepted["decision"]
         assert {key: decision[key] for key in payload} == payload
         assert datetime.fromisoformat(decision["decided_at"]).utcoffset() is not None
+        reanalysis = client.post(advice_url)
+        assert reanalysis.status_code == 200
+        assert reanalysis.json() == accepted
 
     with TestClient(create_runtime_app(engine.url)) as client:
         legacy_after_restart = client.get(job_url)
