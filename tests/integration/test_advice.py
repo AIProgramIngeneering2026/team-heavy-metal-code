@@ -77,9 +77,14 @@ def scenario(migrated_db, request, caplog):
             yield client, url + "/advice"
             assert client.get(url).json() == original
             assert calls == before
-            assert SECRET not in caplog.text and DOCUMENT not in caplog.text
         finally:
             release.set()
+
+    # pytest captures each phase separately. Include shutdown of the worker.
+    for phase in ("setup", "call", "teardown"):
+        for record in caplog.get_records(phase):
+            message = record.getMessage()
+            assert SECRET not in message and DOCUMENT not in message, phase
 
 
 def decision_url(proposal):
@@ -145,7 +150,16 @@ def race(send):
 
 def test_concurrent_analysis(scenario):
     client, url = scenario
-    first, second = race(lambda _: client.post(url))
+    both_analyzing = Barrier(2)
+    execute = MockAdviceTool.execute
+
+    def synchronized_execute(tool, context):
+        # Both requests must have observed an empty repository before either saves.
+        both_analyzing.wait(timeout=1)
+        return execute(tool, context)
+
+    with patch.object(MockAdviceTool, "execute", synchronized_execute):
+        first, second = race(lambda _: client.post(url))
     assert first.status_code == second.status_code == 200
     assert first.json() == second.json() == client.get(url).json()
 
