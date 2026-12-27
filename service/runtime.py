@@ -13,6 +13,7 @@ from sqlalchemy.engine import URL, Engine, make_url
 
 from api.app import create_app
 from api.errors import error_response
+from application.advice_service import RepositoryAdviceService
 from application.events import log_event
 from application.job_service import RepositoryJobService
 from application.worker import JobWorker
@@ -21,10 +22,12 @@ from core.profiles import register_basic_profile
 from core.readme_sections import ReadmeSectionsTool
 from core.registry import Registry
 from core.required_files import RequiredFilesTool
-from service.db_models import job_history, jobs
+from service.db_models import advice_decisions, advice_proposals, job_history, jobs
 from service.github import GitHub
 from service.github_metadata import validate_metadata
 from service.github_request_policy import GitHubRequestPolicy
+from service.mock_advice_tool import MockAdviceTool
+from service.postgres_advice_repository import PostgresAdviceRepository
 from service.postgres_repository import PostgresJobRepository
 
 
@@ -56,6 +59,9 @@ def _check_storage(engine: Engine) -> None:
         if connection.exec_driver_sql("SHOW transaction_read_only").scalar_one() == "on":
             raise _ReadOnlyStorage
         connection.execute(select(jobs, job_history).select_from(jobs.join(job_history)).limit(0))
+        connection.execute(select(advice_proposals, advice_decisions).select_from(
+            advice_proposals.outerjoin(advice_decisions)
+        ).limit(0))
 
 
 def create_runtime_app(
@@ -98,6 +104,8 @@ def create_runtime_app(
             register_basic_profile(registry)
 
             service = RepositoryJobService(repository)
+            advice_service = RepositoryAdviceService(service, PostgresAdviceRepository(engine), MockAdviceTool())
+            resources.callback(advice_service.close)
             worker = JobWorker(repository, source, Dispatcher(registry))
 
             # start() restores interrupted jobs before accepting requests.
@@ -105,11 +113,13 @@ def create_runtime_app(
             resources.callback(worker.stop)
             app.state.engine = engine
             app.state.job_service = service
+            app.state.advice_service = advice_service
             try:
                 yield
             finally:
                 app.state.engine = None
                 app.state.job_service = None
+                app.state.advice_service = None
                 # ExitStack stops the worker before closing the client and engine.
 
     app = create_app(lifespan=lifespan)

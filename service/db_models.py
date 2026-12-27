@@ -38,6 +38,25 @@ jobs = sa.Table(
 )
 sa.Index("ix_jobs_state_created_at", jobs.c.state, jobs.c.created_at, jobs.c.id)
 
+advice_proposals = sa.Table(
+    "advice_proposals",
+    metadata,
+    sa.Column("id", sa.String, primary_key=True),
+    sa.Column("job_id", sa.String, sa.ForeignKey("jobs.id"), nullable=False, unique=True),
+    sa.Column("advice", sa.JSON(none_as_null=True), nullable=False),
+)
+
+advice_decisions = sa.Table(
+    "advice_decisions",
+    metadata,
+    sa.Column("proposal_id", sa.String, sa.ForeignKey("advice_proposals.id"), primary_key=True),
+    sa.Column("choice", sa.String, nullable=False),
+    sa.Column("comment", sa.Text, nullable=False),
+    sa.Column("decided_at", sa.DateTime(timezone=True), nullable=False, server_default=sa.func.now()),
+    sa.CheckConstraint("choice IN ('accept', 'reject')", name="ck_advice_decisions_choice"),
+    sa.CheckConstraint("comment ~ '[^[:space:]]'", name="ck_advice_decisions_comment"),
+)
+
 job_history = sa.Table(
     "job_history",
     metadata,
