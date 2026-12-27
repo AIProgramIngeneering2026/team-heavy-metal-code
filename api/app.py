@@ -8,11 +8,13 @@ from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException
 from starlette.types import Lifespan
 
+from application.advice_contracts import AdviceService
 from application.contracts import JobService
 from application.errors import IdempotencyConflictError, InvalidJobParametersError, JobNotFoundError
 from core.errors import InvalidStateTransition, OperationNotSupported
 from core.registry import UnknownOperationError
 
+from .advice import install_advice
 from .errors import http_error, service_error, unexpected_error, validation_error
 from .middleware import CorrelationMiddleware, RequestBodyMiddleware
 from .models import CreateJobRequest, ErrorResponse, JobReference, JobStatusResponse
@@ -28,7 +30,8 @@ IdempotencyKey = Annotated[str, Header(alias="Idempotency-Key", min_length=1, ma
 
 
 def create_app(
-    service: JobService | None = None, *, lifespan: Lifespan[FastAPI] | None = None,
+    service: JobService | None = None, *, advice_service: AdviceService | None = None,
+    lifespan: Lifespan[FastAPI] | None = None,
 ) -> FastAPI:
     """Build HTTP routes; the composition lifespan owns workers and resources."""
     app = FastAPI(
@@ -81,12 +84,15 @@ def create_app(
         request.state.job_id = job.id
         return job_status(job)
 
+    install_advice(app, advice_service)
     generated_openapi = app.openapi
 
     def openapi():
         schema = generated_openapi()
         # A string path parameter cannot produce the default framework 422.
         schema["paths"]["/jobs/{job_id}"]["get"]["responses"].pop("422", None)
+        for method in ("get", "post"):
+            schema["paths"]["/jobs/{job_id}/advice"][method]["responses"].pop("422", None)
         return schema
 
     app.openapi = openapi

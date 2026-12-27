@@ -48,6 +48,7 @@ def test_generated_operations_and_input_constraints_match_file(client, contract)
     generated = client.get("/openapi.json").json()
     assert set(generated["paths"]) == set(contract["paths"])
     for path, methods in contract["paths"].items():
+        assert set(generated["paths"][path]) == set(methods), path
         for method, declared in methods.items():
             actual = generated["paths"][path][method]
             assert actual["operationId"] == declared["operationId"]
