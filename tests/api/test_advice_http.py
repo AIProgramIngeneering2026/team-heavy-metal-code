@@ -67,11 +67,19 @@ def test_explicit_analysis_read_and_decision(client, service, contract, choice, 
         Draft4Validator(schema, format_checker=FormatChecker()).validate(response.json())
 
 
+@pytest.fixture(scope="module")
+def error_validator(contract):
+    schema = {**contract["schemas"]["ErrorResponse"], "components": contract}
+    return Draft4Validator(schema, format_checker=FormatChecker())
+
+
 @pytest.mark.parametrize("changes", [
     {"choice": "auto"}, {"comment": "  "}, {"comment": 1}, {"decided_at": "now"}, {"job_id": "j2"},
 ])
-def test_invalid_decision_never_reaches_service(client, service, changes):
-    assert client.post(DECIDE, json={**PAYLOAD, **changes}).status_code == 422
+def test_invalid_decision_never_reaches_service(client, service, changes, error_validator):
+    response = client.post(DECIDE, json={**PAYLOAD, **changes})
+    assert response.status_code == 422
+    error_validator.validate(response.json())
     service.decide.assert_not_called()
 
 
@@ -84,17 +92,20 @@ def test_invalid_decision_never_reaches_service(client, service, changes):
     ("decide", ProposalNotFound, 404, "proposal_not_found"),
     ("decide", DecisionConflict, 409, "decision_conflict"),
 ])
-def test_public_errors(client, service, method, error, status, code):
+def test_public_errors(client, service, method, error, status, code, error_validator):
     getattr(service, method).side_effect = error("private")
     response = {"analyze": lambda: client.post(URL), "get": lambda: client.get(URL),
                 "decide": lambda: client.post(DECIDE, json=PAYLOAD)}[method]()
     assert response.status_code == status
+    error_validator.validate(response.json())
     assert response.json()["error"]["code"] == code
     assert "private" not in response.text
 
 
-def test_analysis_cannot_supply_a_decision(client, service):
-    assert client.post(URL, json=PAYLOAD).status_code == 400
+def test_analysis_cannot_supply_a_decision(client, service, error_validator):
+    response = client.post(URL, json=PAYLOAD)
+    assert response.status_code == 400
+    error_validator.validate(response.json())
     service.analyze.assert_not_called()
 
 
@@ -107,9 +118,11 @@ def test_advice_schema_is_closed(patch):
         Advice.model_validate({**DATA, **patch})
 
 
-def test_missing_service_is_explicit():
+def test_missing_service_is_explicit(error_validator):
     with TestClient(create_app()) as client:
-        assert client.post(URL).status_code == 503
+        response = client.post(URL)
+        assert response.status_code == 503
+        error_validator.validate(response.json())
 
 
 @pytest.mark.parametrize("body,media,status", [
@@ -117,7 +130,8 @@ def test_missing_service_is_explicit():
     ("{}", "text/plain", 415),
     (" " * 65537, "application/json", 413),
 ])
-def test_decision_body_limits(client, service, body, media, status):
+def test_decision_body_limits(client, service, body, media, status, error_validator):
     response = client.post(DECIDE, content=body, headers={"Content-Type": media})
     assert response.status_code == status
+    error_validator.validate(response.json())
     service.decide.assert_not_called()
